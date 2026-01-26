@@ -1,0 +1,125 @@
+# NoFX AI Trading System - Git Ignore File
+
+# ================================
+# Python
+# ================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.venv/
+
+# ================================
+# IDE
+# ================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+*.sublime-project
+*.sublime-workspace
+
+# ================================
+# Testing
+# ================================
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.hypothesis/
+*.cover
+coverage.xml
+*.log
+
+# ================================
+# Database
+# ================================
+*.db
+*.sqlite
+*.sqlite3
+nofx.db
+nofx.db-journal
+
+# ================================
+# Environment & Secrets
+# ================================
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+secrets/
+credentials.json
+
+# ================================
+# Logs
+# ================================
+logs/
+*.log
+log/
+
+# ================================
+# OS
+# ================================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ================================
+# Node.js / Frontend
+# ================================
+web/node_modules/
+web/dist/
+web/build/
+web/.vite/
+
+# ================================
+# Project Specific
+# ================================
+# Decision logs (optional - comment out if you want to track them)
+# logs/decisions/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+nul
+
+# Data files
+data/
+*.csv
+*.parquet
+*.pkl
+
+# ================================
+# Alembic
+# ================================
+alembic/versions/*.pyc
