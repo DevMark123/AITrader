@@ -39,8 +39,10 @@ class HyperliquidMarketDataFetcher:
             config = {"testnet": settings.HYPERLIQUID_TESTNET}
 
         # 对于市场数据查询，使用占位私钥即可
+        # 注意：以太坊私钥不能是全零，必须是一个有效的64字符十六进制字符串
         if use_placeholder_key:
-            config["private_key"] = "0x" + "0" * 64
+            # 使用一个有效的占位私钥（不是全零，但也不是真实私钥）
+            config["private_key"] = "0" * 63 + "1"  # "000...001" (64个字符，最后一个字符是1)
         elif "private_key" not in config:
             config["private_key"] = settings.HYPERLIQUID_PRIVATE_KEY.get_secret_value()
 
