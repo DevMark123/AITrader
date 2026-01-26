@@ -85,9 +85,6 @@ class User(Base):
         lazy="selectin",
     )
 
-    # 索引
-    __table_args__ = (Index("ix_users_email", "email"),)
-
     def __repr__(self) -> str:
         return f"<User(id={self.id}, email={self.email})>"
 
@@ -149,9 +146,6 @@ class AIModel(Base):
         cascade="all, delete-orphan",
         lazy="selectin",
     )
-
-    # 索引
-    __table_args__ = (Index("ix_ai_models_user_id", "user_id"),)
 
     def __repr__(self) -> str:
         return f"<AIModel(id={self.id}, provider={self.provider}, enabled={self.enabled})>"
@@ -230,9 +224,6 @@ class Exchange(Base):
         lazy="selectin",
     )
 
-    # 索引
-    __table_args__ = (Index("ix_exchanges_user_id", "user_id"),)
-
     def __repr__(self) -> str:
         return f"<Exchange(id={self.id}, type={self.type}, enabled={self.enabled})>"
 
@@ -310,13 +301,6 @@ class Trader(Base):
     ai_model = relationship("AIModel", back_populates="traders")
     exchange = relationship("Exchange", back_populates="traders")
     decisions = relationship("Decision", back_populates="trader", cascade="all, delete-orphan")
-
-    # 索引
-    __table_args__ = (
-        Index("ix_traders_user_id", "user_id"),
-        Index("ix_traders_ai_model_id", "ai_model_id"),
-        Index("ix_traders_exchange_id", "exchange_id"),
-    )
 
     def __repr__(self) -> str:
         return f"<Trader(id={self.id}, name={self.name}, is_running={self.is_running})>"

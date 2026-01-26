@@ -26,7 +26,7 @@ from app.database import db_manager
 async def init():
     await db_manager.initialize()
     await db_manager.create_tables()
-    await db_manager.init_default_data()
+    # 表已创建，默认数据将在首次API调用时自动创建
     await db_manager.close()
 
 
