@@ -107,7 +107,24 @@ pip install binance-connector python-binance
 
 ---
 
-#### 错误 2.8: ModuleNotFoundError: No module named 'apscheduler'
+#### 错误 2.8: ImportError: No module named 'hyperliquid'
+
+**错误信息**:
+```
+Hyperliquid需要hyperliquid-python-sdk库。请运行: pip install hyperliquid-python-sdk
+导入错误: No module named 'hyperliquid'
+```
+
+**原因**: 缺少 Hyperliquid 交易所 SDK
+
+**解决方案**:
+```bash
+pip install hyperliquid-python-sdk
+```
+
+---
+
+#### 错误 2.9: ModuleNotFoundError: No module named 'apscheduler'
 
 **原因**: 缺少任务调度库
 
@@ -320,12 +337,12 @@ PORT=8080  # 修改后端端口
 
 **Windows 一键安装**:
 ```bash
-pip install fastapi uvicorn[standard] python-multipart sqlalchemy aiosqlite alembic pydantic pydantic-settings email-validator "python-jose[cryptography]" "passlib[bcrypt]" pyotp bcrypt httpx openai anthropic numpy pandas python-dotenv loguru tenacity aiofiles qrcode ccxt binance-connector python-binance apscheduler prometheus-client
+pip install fastapi uvicorn[standard] python-multipart sqlalchemy aiosqlite alembic pydantic pydantic-settings email-validator "python-jose[cryptography]" "passlib[bcrypt]" pyotp bcrypt httpx openai anthropic numpy pandas python-dotenv loguru tenacity aiofiles qrcode ccxt binance-connector python-binance hyperliquid-python-sdk apscheduler prometheus-client
 ```
 
 **Linux/macOS 一键安装**:
 ```bash
-pip install fastapi 'uvicorn[standard]' python-multipart sqlalchemy aiosqlite alembic pydantic pydantic-settings email-validator 'python-jose[cryptography]' 'passlib[bcrypt]' pyotp bcrypt httpx openai anthropic numpy pandas python-dotenv loguru tenacity aiofiles qrcode ccxt binance-connector python-binance apscheduler prometheus-client
+pip install fastapi 'uvicorn[standard]' python-multipart sqlalchemy aiosqlite alembic pydantic pydantic-settings email-validator 'python-jose[cryptography]' 'passlib[bcrypt]' pyotp bcrypt httpx openai anthropic numpy pandas python-dotenv loguru tenacity aiofiles qrcode ccxt binance-connector python-binance hyperliquid-python-sdk apscheduler prometheus-client
 ```
 
 ---

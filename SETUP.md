@@ -77,7 +77,7 @@ pip install numpy pandas
 pip install python-dotenv loguru tenacity aiofiles qrcode
 
 # 交易所
-pip install ccxt binance-connector python-binance
+pip install ccxt binance-connector python-binance hyperliquid-python-sdk
 
 # 任务调度
 pip install apscheduler
@@ -88,7 +88,7 @@ pip install prometheus-client
 
 **一键安装脚本**（Windows）：
 ```bash
-pip install fastapi uvicorn[standard] python-multipart sqlalchemy aiosqlite alembic pydantic pydantic-settings email-validator "python-jose[cryptography]" "passlib[bcrypt]" pyotp bcrypt httpx openai anthropic numpy pandas python-dotenv loguru tenacity aiofiles qrcode ccxt binance-connector python-binance apscheduler prometheus-client
+pip install fastapi uvicorn[standard] python-multipart sqlalchemy aiosqlite alembic pydantic pydantic-settings email-validator "python-jose[cryptography]" "passlib[bcrypt]" pyotp bcrypt httpx openai anthropic numpy pandas python-dotenv loguru tenacity aiofiles qrcode ccxt binance-connector python-binance hyperliquid-python-sdk apscheduler prometheus-client
 ```
 
 ### 5. 安装前端依赖
