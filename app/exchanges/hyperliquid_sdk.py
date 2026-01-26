@@ -1206,11 +1206,12 @@ class HyperliquidSDK(BaseExchange):
         - 盈利 5-10% → 止损设在 5%（保护5%利润）
         - 盈利 10-15% → 止损设在 10%（保护10%利润）
         - 盈利 15-20% → 止损设在 15%（保护15%利润）
-        - 盈利 ≥ 20% → 止损设在 20%（保护20%利润，封顶）
+        - 盈利 20-25% → 止损设在 20%（保护20%利润）
+        - 盈利 > 25% → 每10%一级，无上限（25%, 35%, 45%, ...）
 
         示例：
         - 当前盈利 +3% → 止损设在 -5%
-        - 当前盈利 +26% → 止损设在 +25%（向下取整到5的倍数）
+        - 当前盈利 +26% → 止损设在 +25%（>25%，每10%一级）
         - 当前盈利 +12% → 止损设在 +10%
 
         Args:
@@ -1233,18 +1234,19 @@ class HyperliquidSDK(BaseExchange):
         # 计算当前的杠杆盈亏比例
         current_pnl_pct = price_change_pct * leverage
 
-        # 根据当前盈利确定止损级别（向下取整到5的倍数）
+        # 根据当前盈利确定止损级别
         if current_pnl_pct < 5.0:
             # 盈利 < 5%：固定 -5% 止损（最大允许亏损）
             stop_loss_level = -5.0
-        else:
-            # 盈利 ≥ 5%：向下取整到5的倍数
-            # 例如：26% → 25%, 23% → 20%, 21% → 20%
+        elif current_pnl_pct <= 25.0:
+            # 盈利 5%-25%（含）：每5%一级，向下取整
             stop_loss_level = int(current_pnl_pct / 5.0) * 5.0
-
-            # 封顶在20%（可以调整）
             if stop_loss_level > 20.0:
                 stop_loss_level = 20.0
+        else:
+            # 盈利 >25%：无上限，每10%一级
+            # 例如：26% → 25%, 35% → 35%, 46% → 45%
+            stop_loss_level = 25.0 + int((current_pnl_pct - 25.0) / 10.0) * 10.0
 
         # 将止损级别转换回价格
         target_price_change_pct = stop_loss_level / leverage

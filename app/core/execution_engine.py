@@ -166,6 +166,27 @@ class LiveExecutor(BaseExecutor):
         self.initial_balance = initial_balance if initial_balance is not None else 10000.0
         logger.info(f"真实交易执行器初始化完成 (exchange={type(exchange).__name__}, initial_balance={self.initial_balance})")
 
+    def _calculate_initial_stop_loss(
+        self,
+        entry_price: float,
+        position_side: str
+    ) -> float:
+        """计算初始止损价格（-5%）。
+
+        Args:
+            entry_price: 开仓成交价
+            position_side: 持仓方向 ("long" 或 "short")
+
+        Returns:
+            止损价格
+        """
+        STOP_LOSS_PERCENTAGE = 0.05  # 后续可配置
+
+        if position_side.lower() == "long":
+            return entry_price * (1 - STOP_LOSS_PERCENTAGE)
+        else:  # short
+            return entry_price * (1 + STOP_LOSS_PERCENTAGE)
+
     async def open_long(
         self,
         symbol: str,
@@ -197,21 +218,34 @@ class LiveExecutor(BaseExecutor):
                     execution_time=datetime.now()
                 )
 
-            # 2. 设置止损（注意：不再由AI决策，由定时止损系统管理）
+            # 2. 设置初始止损（-5%）
             sl_order_id = None
-            if stop_loss and order_result.price:
+            if order_result.price:
                 try:
+                    stop_loss_price = self._calculate_initial_stop_loss(
+                        entry_price=order_result.price,
+                        position_side="long"
+                    )
+
                     sl_set = await self.exchange.set_stop_loss(
                         symbol=symbol,
-                        price=stop_loss,
+                        price=stop_loss_price,
                         quantity=quantity
                     )
+
                     if sl_set:
-                        logger.info(f"止损设置成功: {symbol} @{stop_loss}")
+                        logger.info(
+                            f"✅ 初始止损设置成功: {symbol} "
+                            f"开仓@{order_result.price:.4f} → "
+                            f"止损@{stop_loss_price:.4f} (-5%)"
+                        )
+                    else:
+                        logger.warning(
+                            f"⚠️ 初始止损设置失败: {symbol} "
+                            f"（将依赖定时止损系统兜底）"
+                        )
                 except Exception as e:
-                    logger.warning(f"设置止损失败: {e}")
-            else:
-                logger.info(f"跳过止损设置（由定时止损系统自动管理）: {symbol}")
+                    logger.warning(f"⚠️ 设置初始止损失败: {e}，开仓流程继续")
 
             # 3. 设置止盈（注意：不再由AI决策，由定时止损系统管理）
             tp_order_id = None
@@ -317,21 +351,34 @@ class LiveExecutor(BaseExecutor):
                     execution_time=datetime.now()
                 )
 
-            # 2. 设置止损（注意：不再由AI决策，由定时止损系统管理）
+            # 2. 设置初始止损（-5%）
             sl_order_id = None
-            if stop_loss and order_result.price:
+            if order_result.price:
                 try:
+                    stop_loss_price = self._calculate_initial_stop_loss(
+                        entry_price=order_result.price,
+                        position_side="short"
+                    )
+
                     sl_set = await self.exchange.set_stop_loss(
                         symbol=symbol,
-                        price=stop_loss,
+                        price=stop_loss_price,
                         quantity=quantity
                     )
+
                     if sl_set:
-                        logger.info(f"止损设置成功: {symbol} @{stop_loss}")
+                        logger.info(
+                            f"✅ 初始止损设置成功: {symbol} "
+                            f"开仓@{order_result.price:.4f} → "
+                            f"止损@{stop_loss_price:.4f} (-5%)"
+                        )
+                    else:
+                        logger.warning(
+                            f"⚠️ 初始止损设置失败: {symbol} "
+                            f"（将依赖定时止损系统兜底）"
+                        )
                 except Exception as e:
-                    logger.warning(f"设置止损失败: {e}")
-            else:
-                logger.info(f"跳过止损设置（由定时止损系统自动管理）: {symbol}")
+                    logger.warning(f"⚠️ 设置初始止损失败: {e}，开仓流程继续")
 
             # 3. 设置止盈（注意：不再由AI决策，由定时止损系统管理）
             tp_order_id = None

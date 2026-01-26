@@ -30,7 +30,8 @@ class StopLossMonitor:
         - 盈利 5-10% → 止损设在 5%（保护5%利润）
         - 盈利 10-15% → 止损设在 10%（保护10%利润）
         - 盈利 15-20% → 止损设在 15%（保护15%利润）
-        - 盈利 ≥ 20% → 止损设在 20%（保护20%利润，封顶）
+        - 盈利 20-25% → 止损设在 20%（保护20%利润）
+        - 盈利 > 25% → 每10%一级，无上限（25%, 35%, 45%, ...）
 
         Returns:
             更新结果统计:
@@ -78,10 +79,14 @@ class StopLossMonitor:
                 # 计算分级止损级别
                 if current_pnl_pct < 5.0:
                     stop_loss_level = -5.0
-                else:
+                elif current_pnl_pct <= 25.0:
+                    # 5%-25%（含）：每5%一级，向下取整
                     stop_loss_level = int(current_pnl_pct / 5.0) * 5.0
                     if stop_loss_level > 20.0:
                         stop_loss_level = 20.0
+                else:
+                    # >25%：无上限，每10%一级
+                    stop_loss_level = 25.0 + int((current_pnl_pct - 25.0) / 10.0) * 10.0
 
                 logger.info(f"[{self.trader_id}] {pos.symbol}: "
                            f"方向={pos.side}, 杠杆={pos.leverage}x, "
