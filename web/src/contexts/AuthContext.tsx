@@ -53,14 +53,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         // 调试信息：显示恢复的登录状态
-        console.log('═════════════════════════════════════════════');
-        console.log('🔄 恢复登录状态');
-        console.log('═════════════════════════════════════════════');
-        console.log('📧 邮箱:', userData.email);
-        console.log('🆔 用户ID:', userData.id);
-        console.log('🔑 Token:', savedToken.substring(0, 20) + '...');
-        console.log('⏰ 登录时间:', new Date().toLocaleString());
-        console.log('═════════════════════════════════════════════');
       } else if (ADMIN_MODE_ENABLED) {
         // 管理员模式：自动登录
         const adminUser: User = {
@@ -74,7 +66,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         localStorage.setItem('auth_token', 'admin-mode');
         localStorage.setItem('auth_user', JSON.stringify(adminUser));
 
-        console.log('🔓 管理员模式已启用');
       }
 
       setIsLoading(false);
@@ -106,17 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.setItem('refresh_token', tokens.refresh_token);
 
       // 调试信息：显示登录的账号信息
-      console.log('═════════════════════════════════════════════');
-      console.log('🔐 用户登录成功');
-      console.log('═════════════════════════════════════════════');
-      console.log('📧 邮箱:', userData.email);
-      console.log('🆔 用户ID:', userData.id);
-      console.log('🔑 Access Token:', tokens.access_token.substring(0, 20) + '...');
-      console.log('🔄 Refresh Token:', tokens.refresh_token.substring(0, 20) + '...');
-      console.log('⏰ 登录时间:', new Date().toLocaleString());
-      console.log('═════════════════════════════════════════════');
     } catch (error) {
-      console.error('Login error:', error);
       throw error;
     }
   };
@@ -135,7 +116,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 注册成功，返回userId和OTP密钥
       return response.data!;
     } catch (error) {
-      console.error('Register error:', error);
       throw error;
     }
   };
@@ -162,7 +142,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(userData);
       setIsAdmin(false);
     } catch (error) {
-      console.error('OTP verification error:', error);
       throw error;
     }
   };
@@ -183,12 +162,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem('refresh_token');
 
     // 调试信息
-    console.log('═════════════════════════════════════════════');
-    console.log('👋 用户已登出');
-    console.log('═════════════════════════════════════════════');
-    console.log('📧 登出账号:', currentUserEmail);
-    console.log('⏰ 登出时间:', new Date().toLocaleString());
-    console.log('═════════════════════════════════════════════');
   };
 
   const value: AuthContextType = {
@@ -212,15 +185,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getToken: () => token,
       isAuthenticated: () => !!user,
       printAuthInfo: () => {
-        console.log('═════════════════════════════════════════════');
-        console.log('📊 当前登录状态');
-        console.log('═════════════════════════════════════════════');
-        console.log('是否登录:', !!user);
-        console.log('📧 邮箱:', user?.email || '未登录');
-        console.log('🆔 用户ID:', user?.id || '未登录');
-        console.log('🔑 Token:', token ? token.substring(0, 30) + '...' : '无');
-        console.log('⏰ 查看时间:', new Date().toLocaleString());
-        console.log('═════════════════════════════════════════════');
       }
     };
   }

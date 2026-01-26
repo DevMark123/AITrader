@@ -132,11 +132,6 @@ function AIModelsSection() {
   const [editingModel, setEditingModel] = useState<AIModel | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // 调试：显示当前用户信�?
-  useEffect(() => {
-    console.log('AIModelsSection - Current User:', user?.id, user?.email);
-    console.log('AIModelsSection - Token:', token ? token.substring(0, 20) + '...' : 'null');
-  }, [user, token]);
 
   // 加载AI模型列表
   useEffect(() => {
@@ -145,15 +140,12 @@ function AIModelsSection() {
 
   const loadModels = async () => {
     if (!token || !user) {
-      console.log('AIModelsSection - No token or user, skipping load');
       setLoading(false);
       return;
     }
 
     try {
       setLoading(true);
-      console.log('AIModelsSection - Loading models for user:', user.id);
-
       const response = await fetch('http://localhost:8000/api/settings/ai-models', {
         headers: {
           'Content-Type': 'application/json',
@@ -161,19 +153,13 @@ function AIModelsSection() {
         }
       });
 
-      console.log('AIModelsSection - Response status:', response.status);
       const result = await response.json();
-      console.log('AIModelsSection - Response data:', result);
-
       if (result.success && result.data?.models) {
-        console.log('AIModelsSection - Loaded models:', result.data.models.length);
         setModels(result.data.models);
       } else {
-        console.warn('AIModelsSection - No models in response');
         setModels([]);
       }
     } catch (error) {
-      console.error('AIModelsSection - Failed to load AI models:', error);
       setModels([]);
     } finally {
       setLoading(false);
@@ -181,7 +167,6 @@ function AIModelsSection() {
   };
 
   const handleSave = async (data: Partial<AIModel>) => {
-    console.log('handleSave called with:', data);
     if (editingModel && editingModel.id) {
       // 更新模式（已保留但可能不使用�?
       setModels(models.map(m => m.id === editingModel.id ? { ...m, ...data } : m));
@@ -197,7 +182,6 @@ function AIModelsSection() {
           enabled: data.enabled ?? true,
           api_key: data.api_key || undefined
         };
-        console.log('Creating AI model with payload:', payload);
 
         const response = await fetch('http://localhost:8000/api/settings/ai-models', {
           method: 'POST',
@@ -208,7 +192,6 @@ function AIModelsSection() {
           body: JSON.stringify(payload)
         });
         const result = await response.json();
-        console.log('API response:', result);
 
         if (result.success) {
           await loadModels(); // 重新加载列表
@@ -218,7 +201,6 @@ function AIModelsSection() {
           alert('创建失败 ' + (result.message || '未知错误'));
         }
       } catch (error) {
-        console.error('Failed to create AI model:', error);
         alert('创建失败请检查网络连接');
       }
     }
@@ -241,7 +223,6 @@ function AIModelsSection() {
           alert('删除失败 ' + result.message);
         }
       } catch (error) {
-        console.error('Failed to delete AI model:', error);
         alert('删除失败请检查网络连接');
       }
     }
@@ -447,7 +428,7 @@ function ExchangesSection() {
         setExchanges(result.data.exchanges);
       }
     } catch (error) {
-      console.error('Failed to load exchanges:', error);
+      // 静默处理错误
     } finally {
       setLoading(false);
     }
@@ -525,7 +506,6 @@ function ExchangesSection() {
       await loadExchanges();
       setEditingExchange(null);
     } catch (error: any) {
-      console.error('Failed to save exchange:', error);
       alert(`保存失败 ${error.message}`);
     } finally {
       setLoading(false);
@@ -560,7 +540,6 @@ function ExchangesSection() {
       alert('删除成功');
       await loadExchanges();
     } catch (error: any) {
-      console.error('Failed to delete exchange:', error);
       alert(`删除失败 ${error.message}`);
     } finally {
       setLoading(false);
@@ -863,16 +842,12 @@ function TradersSection() {
       });
 
       const result = await response.json();
-      console.log('TradersSection - AI Models response:', result);
       if (result.success && result.data?.models) {
-        console.log('TradersSection - Loaded AI models:', result.data.models.length);
         setAiModels(result.data.models);
       } else {
-        console.warn('TradersSection - No AI models in response');
         setAiModels([]);
       }
     } catch (error) {
-      console.error('Failed to load AI models:', error);
       setAiModels([]);
     }
   };
@@ -891,16 +866,12 @@ function TradersSection() {
       });
 
       const result = await response.json();
-      console.log('TradersSection - Exchanges response:', result);
       if (result.success && result.data?.exchanges) {
-        console.log('TradersSection - Loaded exchanges:', result.data.exchanges.length);
         setExchanges(result.data.exchanges);
       } else {
-        console.warn('TradersSection - No exchanges in response');
         setExchanges([]);
       }
     } catch (error) {
-      console.error('Failed to load exchanges:', error);
       setExchanges([]);
     }
   };
@@ -924,7 +895,7 @@ function TradersSection() {
         setTraders(result.data.traders);
       }
     } catch (error) {
-      console.error('Failed to load traders:', error);
+      // 静默处理错误
     } finally {
       setLoading(false);
     }
@@ -998,7 +969,6 @@ function TradersSection() {
       await loadTraders();
       setEditingTrader(null);
     } catch (error: any) {
-      console.error('Failed to save trader:', error);
       alert(`保存失败 ${error.message}`);
     } finally {
       setLoading(false);
@@ -1033,7 +1003,6 @@ function TradersSection() {
       alert('删除成功');
       await loadTraders();
     } catch (error: any) {
-      console.error('Failed to delete trader:', error);
       alert(`删除失败 ${error.message}`);
     } finally {
       setLoading(false);

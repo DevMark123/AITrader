@@ -154,10 +154,6 @@ function TraderPositions({ traderId }: { traderId: string }) {
       keepPreviousData: true,
       // 失败时不重试（避免频繁重试）
       onErrorRetry: (error, key, config, revalidate, { retryCount }) => {
-        // 只在第一次失败时记录日志，后续不重试
-        if (retryCount === 0) {
-          console.error('持仓数据获取失败，保持之前的数据:', error);
-        }
         // 不自动重试，等待下一个刷新间隔
       },
     }
