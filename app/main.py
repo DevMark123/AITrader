@@ -43,6 +43,10 @@ async def lifespan(app: FastAPI):
     logger.info(f"调试模式: {settings.DEBUG}")
     logger.info(f"API密钥已配置: {bool(settings.OPENAI_API_KEY.get_secret_value())}")
 
+    # 清理运行中的交易员状态（服务器重启后状态不一致问题）
+    from app.services.crud import cleanup_running_traders_on_startup
+    await cleanup_running_traders_on_startup()
+
     # 初始化交易器管理器
     from app.core.trader_manager import get_trader_manager
     trader_manager = get_trader_manager()

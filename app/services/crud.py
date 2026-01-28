@@ -718,3 +718,51 @@ async def get_all_system_configs(db: AsyncSession) -> dict[str, str]:
     result = await db.execute(select(SystemConfig))
     configs = result.scalars().all()
     return {config.key: config.value for config in configs}
+
+
+# ============================================================================
+# 状态清理函数
+# ============================================================================
+
+async def cleanup_running_traders_on_startup():
+    """应用启动时清理所有运行中的交易员状态。
+
+    服务器重启后，内存中的交易循环会丢失，但数据库中is_running状态可能仍为True。
+    为避免状态不一致，启动时将所有trader重置为停止状态。
+
+    此函数会在应用启动时自动调用，确保前后端状态一致。
+    """
+    from app.database import get_db
+    from app.utils.logger import logger
+
+    async for db in get_db():
+        try:
+            # 查询所有运行中的trader
+            result = await db.execute(
+                select(Trader).where(Trader.is_running == True)
+            )
+            running_traders = result.scalars().all()
+
+            if running_traders:
+                logger.warning(f"检测到 {len(running_traders)} 个运行中的trader "
+                             f"(可能是服务器重启导致)，将全部重置为停止状态")
+
+                for trader in running_traders:
+                    logger.info(f"重置trader状态: {trader.id} ({trader.name}) "
+                              f"从运行中 → 已停止")
+
+                # 批量更新状态
+                await db.execute(
+                    update(Trader).where(Trader.is_running == True)
+                    .values(is_running=False)
+                )
+                await db.commit()
+
+                logger.info("✅ 交易员状态清理完成")
+            else:
+                logger.info("✅ 启动时检测：无运行中的trader")
+
+        except Exception as e:
+            logger.error(f"清理交易员状态失败: {e}")
+        finally:
+            break

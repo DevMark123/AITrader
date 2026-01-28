@@ -107,24 +107,28 @@ class StopLossMonitor:
                 current_sl_price = pos.stop_loss_price
 
                 # 比较当前止损价格与目标止损价格
-                # 使用小的容差值（0.01美元）避免浮点数比较问题
-                PRICE_TOLERANCE = 0.01
+                # 使用百分比容差（0.01%）自动适应不同价格区间
+                PERCENTAGE_TOLERANCE = 0.0001  # 0.01%
 
-                if current_sl_price is not None and abs(current_sl_price - target_sl_price) < PRICE_TOLERANCE:
-                    # 止损价格相同，跳过设置
-                    skipped += 1
-                    details.append({
-                        "symbol": pos.symbol,
-                        "status": "skipped",
-                        "reason": "止损价格未变化",
-                        "current_pnl_pct": round(current_pnl_pct, 2),
-                        "stop_loss_level": round(stop_loss_level, 2),
-                        "current_sl_price": round(current_sl_price, 2),
-                        "target_sl_price": round(target_sl_price, 2)
-                    })
-                    logger.info(f"[{self.trader_id}] ⏭️ {pos.symbol} 止损价格未变化 "
-                               f"(${current_sl_price:.2f} ≈ ${target_sl_price:.2f})，跳过设置")
-                    continue
+                if current_sl_price is not None:
+                    price_diff_pct = abs(current_sl_price - target_sl_price) / target_sl_price
+                    if price_diff_pct < PERCENTAGE_TOLERANCE:
+                        # 止损价格相同，跳过设置
+                        skipped += 1
+                        details.append({
+                            "symbol": pos.symbol,
+                            "status": "skipped",
+                            "reason": "止损价格未变化",
+                            "current_pnl_pct": round(current_pnl_pct, 2),
+                            "stop_loss_level": round(stop_loss_level, 2),
+                            "current_sl_price": round(current_sl_price, 2),
+                            "target_sl_price": round(target_sl_price, 2),
+                            "price_diff_pct": round(price_diff_pct * 100, 4)
+                        })
+                        logger.info(f"[{self.trader_id}] ⏭️ {pos.symbol} 止损价格未变化 "
+                                   f"(${current_sl_price:.2f} ≈ ${target_sl_price:.2f}, "
+                                   f"差异={price_diff_pct*100:.4f}%)，跳过设置")
+                        continue
 
                 # ==================== 优化结束 ====================
 

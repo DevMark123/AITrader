@@ -116,7 +116,7 @@ class TaskScheduler:
         self,
         trader_id: str,
         exchange,
-        interval_seconds: int = 900,  # 默认15分钟,减少API调用频率
+        interval_seconds: int = 300,  # 默认5分钟,减少API调用频率
         job_id: Optional[str] = None
     ) -> str:
         """为交易器添加止损监控任务。
