@@ -1,24 +1,28 @@
 @echo off
 chcp 65001 > nul
 echo ========================================
-echo  AI-TRADER 系统启动
+echo  AI-TRADER 系统启动 (PDM)
 echo ========================================
 echo.
 
-REM 检查虚拟环境
-if not exist "venv\Scripts\activate.bat" (
-    echo [错误] 虚拟环境不存在，请先运行：
-    echo   python -m venv venv
-    echo   venv\Scripts\activate
-    echo   pip install -e .
+REM 检查 PDM
+pdm --version >nul 2>&1
+if errorlevel 1 (
+    echo [错误] PDM 未安装或不在 PATH 中
+    echo.
+    echo 请先运行: pip install -U pdm
+    echo 或运行迁移脚本: python migrate_to_pdm.py
     echo.
     pause
     exit /b 1
 )
 
+echo [OK] PDM 已就绪
+echo.
+
 REM 启动后端
 echo [1/2] 启动后端服务器...
-start "AI-TRADER Backend" cmd /k "title AI-TRADER Backend && venv\Scripts\activate && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+start "AI-TRADER Backend" cmd /k "title AI-TRADER Backend && pdm run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
 REM 等待后端启动
 echo 等待后端启动...

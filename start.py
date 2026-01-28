@@ -15,33 +15,27 @@ from pathlib import Path
 def print_banner():
     """打印启动横幅"""
     print("=" * 80)
-    print("  AI-TRADER 系统启动")
+    print("  AI-TRADER 系统启动 (PDM)")
     print("=" * 80)
     print()
 
 
-def check_venv():
-    """检查虚拟环境"""
-    if platform.system() == "Windows":
-        venv_activate = Path("venv/Scripts/activate.bat")
-        python_exe = Path("venv/Scripts/python.exe")
-    else:
-        venv_activate = Path("venv/bin/activate")
-        python_exe = Path("venv/bin/python")
-
-    if not python_exe.exists():
-        print("[错误] 虚拟环境不存在")
-        print("\n请先运行以下命令创建虚拟环境:")
-        print("  python -m venv venv")
-        if platform.system() == "Windows":
-            print("  venv\\Scripts\\activate")
-        else:
-            print("  source venv/bin/activate")
-        print("  pip install -e .")
-        print()
+def check_pdm():
+    """检查 PDM 是否可用"""
+    try:
+        result = subprocess.run(
+            ['pdm', '--version'],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        print(f"[OK] PDM 版本: {result.stdout.strip()}")
+        return True
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        print("[错误] PDM 未安装或不在 PATH 中")
+        print("\n请先运行: pip install -U pdm")
+        print("或运行迁移脚本: python migrate_to_pdm.py")
         return False
-
-    return True
 
 
 def check_node_modules():
@@ -62,16 +56,11 @@ def start_backend():
 
     if platform.system() == "Windows":
         # Windows: 使用新窗口启动
-        cmd = 'start "AI-TRADER Backend" cmd /k "title AI-TRADER Backend && venv\\Scripts\\activate && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"'
+        cmd = 'start "AI-TRADER Backend" cmd /k "title AI-TRADER Backend && pdm run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"'
         subprocess.run(cmd, shell=True)
     else:
         # Linux/macOS: 后台启动
-        if platform.system() == "Windows":
-            activate_cmd = "venv\\Scripts\\activate"
-        else:
-            activate_cmd = "source venv/bin/activate"
-
-        cmd = f"{activate_cmd} && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+        cmd = "pdm run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
         subprocess.Popen(cmd, shell=True, executable="/bin/bash")
 
     print("[完成] 后端服务器已启动")
@@ -123,8 +112,8 @@ def main():
     """主函数"""
     print_banner()
 
-    # 检查虚拟环境
-    if not check_venv():
+    # 检查 PDM
+    if not check_pdm():
         sys.exit(1)
 
     # 检查前端依赖

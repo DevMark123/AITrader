@@ -126,7 +126,7 @@ class Settings(BaseSettings):
     ASTER_BASE_URL: str = "https://aster.woo.network"
 
     # 交易所通用配置
-    EXCHANGE_TIMEOUT_SECONDS: int = Field(default=10, ge=1, le=60)
+    EXCHANGE_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=60)
     EXCHANGE_RATE_LIMIT: int = Field(default=1200, ge=1, le=10000)  # 每分钟请求数
 
     # =========================================================================
@@ -252,7 +252,6 @@ class Settings(BaseSettings):
     ENABLE_AUTO_TRADING: bool = False  # 自动交易开关
     ENABLE_SIGNALS: bool = True  # 信号通知
     ENABLE_BACKTEST: bool = True  # 回测功能
-    ENABLE_REVERSE_OPERATIONS: bool = False  # 反向交易操作（反转AI的多空决策）
 
     # =========================================================================
     # 经验学习配置
@@ -326,29 +325,6 @@ class Settings(BaseSettings):
                 raise ValueError("OPENAI_API_KEY is required when using OpenAI in production")
             if self.DEFAULT_AI_PROVIDER == "anthropic" and not self.ANTHROPIC_API_KEY.get_secret_value():
                 raise ValueError("ANTHROPIC_API_KEY is required when using Anthropic in production")
-        return self
-
-    @model_validator(mode="after")
-    def validate_reverse_operations_config(self) -> "Settings":
-        """验证反向交易配置。
-
-        反向交易会将AI的 open_long 变为 open_short，反之亦然。
-        仅在开发/测试环境启用，生产环境需谨慎使用。
-        """
-        if self.ENABLE_REVERSE_OPERATIONS:
-            if self.ENVIRONMENT == "production" and not self.ENABLE_TRADING:
-                logger.warning(
-                    "反向交易已启用，但真实交易未开启。"
-                    "这仅影响模拟交易。"
-                )
-            elif self.ENVIRONMENT == "production" and self.ENABLE_TRADING:
-                logger.warning(
-                    "⚠️ 警告：生产环境启用了反向交易 + 真实交易！"
-                    "这会反转所有AI的多空决策。"
-                )
-            elif self.ENVIRONMENT == "development":
-                logger.info("反向交易模式已启用 - 仅影响模拟交易")
-
         return self
 
     # =========================================================================

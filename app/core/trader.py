@@ -563,22 +563,6 @@ class Trader:
         Returns:
             执行的决策数量
         """
-        # ====== 新增：反向交易逻辑 ======
-        if settings.ENABLE_REVERSE_OPERATIONS:
-            logger.info("⚠️ 反向交易模式已启用 - 将反转所有开仓决策")
-            original_decisions = decisions.copy()  # 保存原始决策用于日志
-            decisions = self._apply_reverse_operations(decisions)
-
-            # 记录反向操作摘要
-            reversed_count = sum(
-                1 for orig, new in zip(original_decisions, decisions)
-                if orig.action != new.action
-            )
-            logger.info(
-                f"反向操作摘要: {reversed_count}/{len(original_decisions)} 个决策被反转"
-            )
-        # ====== 反向交易逻辑结束 ======
-
         executed_count = 0
 
         try:
@@ -1246,82 +1230,6 @@ class Trader:
         #     break
 
         pass
-
-    def _apply_reverse_operations(
-        self,
-        decisions: List["TradingDecision"]
-    ) -> List["TradingDecision"]:
-        """应用反向交易逻辑。
-
-        将 open_long 转换为 open_short，反之亦然。
-        其他操作保持不变。
-
-        Args:
-            decisions: 原始决策列表
-
-        Returns:
-            反向后的决策列表
-        """
-        from dataclasses import replace
-        from app.core.decision_engine import TradingDecision
-
-        reversed_decisions = []
-
-        for idx, decision in enumerate(decisions):
-            original_action = decision.action
-
-            # 仅反转开仓操作
-            if decision.action == "open_long":
-                new_action = "open_short"
-                reversed_decision = replace(decision, action=new_action)
-
-                logger.info(
-                    f"🔄 决策反转 #{idx+1}: "
-                    f"{decision.symbol} {original_action} → {new_action} "
-                    f"(杠杆: {decision.leverage}x, "
-                    f"仓位: ${decision.position_size_usd:.0f}, "
-                    f"置信度: {decision.confidence})"
-                )
-
-                # 添加反向标记到reasoning
-                original_reasoning = decision.reasoning or ""
-                reversed_decision.reasoning = (
-                    f"[反向操作] 原始决策: {original_action}\n"
-                    f"原始原因: {original_reasoning}"
-                )
-
-                reversed_decisions.append(reversed_decision)
-
-            elif decision.action == "open_short":
-                new_action = "open_long"
-                reversed_decision = replace(decision, action=new_action)
-
-                logger.info(
-                    f"🔄 决策反转 #{idx+1}: "
-                    f"{decision.symbol} {original_action} → {new_action} "
-                    f"(杠杆: {decision.leverage}x, "
-                    f"仓位: ${decision.position_size_usd:.0f}, "
-                    f"置信度: {decision.confidence})"
-                )
-
-                # 添加反向标记到reasoning
-                original_reasoning = decision.reasoning or ""
-                reversed_decision.reasoning = (
-                    f"[反向操作] 原始决策: {original_action}\n"
-                    f"原始原因: {original_reasoning}"
-                )
-
-                reversed_decisions.append(reversed_decision)
-
-            else:
-                # wait, hold 等操作保持不变
-                logger.debug(
-                    f"✅ 决策保持不变 #{idx+1}: "
-                    f"{decision.symbol} {decision.action}"
-                )
-                reversed_decisions.append(decision)
-
-        return reversed_decisions
 
     async def get_performance_metrics(self) -> Dict[str, Any]:
         """获取性能指标。

@@ -16,61 +16,112 @@ AI-TRADER是一个智能加密货币交易系统，使用多个AI提供商（Ope
 
 ## 快速开始
 
-### 1. 环境准备
+### 方式一：自动化安装（推荐）
+
+#### Windows
+
+```batch
+git clone <your-repo-url>
+cd AI-trader
+
+# 一键迁移到 PDM
+python migrate_to_pdm.py
+
+# 初始化数据库
+pdm run python init_db.py
+
+# 启动系统
+python start.bat
+```
+
+#### Linux/macOS
 
 ```bash
-# 创建虚拟环境
-python -m venv venv
-source venv/bin/activate  # Linux/macOS
-# 或
-venv\Scripts\activate  # Windows
+git clone <your-repo-url>
+cd AI-trader
 
+# 一键迁移到 PDM
+python3 migrate_to_pdm.py
+
+# 初始化数据库
+pdm run python init_db.py
+
+# 启动系统
+bash start.sh
+```
+
+### 方式二：手动安装
+
+**前提条件**：
+- Python 3.10+
+- Node.js 16+
+
+**步骤**：
+
+1. **安装 PDM**
+   ```bash
+   pip install -U pdm
+   ```
+
+2. **克隆项目**
+   ```bash
+   git clone <your-repo-url>
+   cd AI-trader
+   ```
+
+3. **安装依赖**
+   ```bash
+   pdm install
+   pdm install -d  # 开发依赖（可选）
+   ```
+
+4. **配置环境变量**
+   ```bash
+   cp .env.example .env
+   # 编辑 .env 文件
+   ```
+
+5. **初始化数据库**
+   ```bash
+   pdm run python init_db.py
+   ```
+
+6. **启动系统**
+   ```bash
+   # 一键启动
+   python start.py
+
+   # 或分别启动
+   pdm run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload  # 后端
+   cd web && npm run dev  # 前端（新终端）
+   ```
+
+7. **访问系统**
+   - 前端：http://localhost:3000
+   - API 文档：http://localhost:8000/docs
+
+### PDM 常用命令
+
+```bash
 # 安装依赖
-pip install -e .
-cd web && npm install
+pdm install
+
+# 运行脚本
+pdm run python <script>.py
+
+# 运行测试
+pdm run pytest
+
+# 添加新依赖
+pdm add <package>
+
+# 更新依赖
+pdm update
 ```
 
-### 2. 配置环境变量
+### 详细的安装说明
 
-复制`.env.example`到`.env`并配置API密钥：
-
-```bash
-# AI提供商（至少配置一个）
-OPENAI_API_KEY=your_openai_key
-ANTHROPIC_API_KEY=your_anthropic_key
-DEEPSEEK_API_KEY=your_deepseek_key
-
-# 交易所API密钥
-BINANCE_API_KEY=your_binance_key
-BINANCE_API_SECRET=your_binance_secret
-HYPERLIQUID_PRIVATE_KEY=your_hyperliquid_private_key
-```
-
-### 3. 初始化数据库
-
-```bash
-python init_db.py
-```
-
-### 4. 启动系统
-
-```bash
-# 一键启动（推荐）- 同时启动后端和前端
-python start.py
-
-# 或分别启动：
-# 后端
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-
-# 前端（在另一个终端）
-cd web
-npm run dev
-```
-
-### 5. 访问系统
-
-- 前端界面：http://localhost:3000
-- API文档：http://localhost:8000/docs
+查看 [SETUP.md](SETUP.md) 获取完整的安装指南和故障排除。
 
 ## 核心功能
 

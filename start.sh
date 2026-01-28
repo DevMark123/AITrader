@@ -1,24 +1,26 @@
 #!/bin/bash
 
 echo "========================================"
-echo " AI-TRADER 系统启动"
+echo " AI-TRADER 系统启动 (PDM)"
 echo "========================================"
 echo ""
 
-# 检查虚拟环境
-if [ ! -f "venv/bin/activate" ]; then
-    echo "[错误] 虚拟环境不存在，请先运行："
-    echo "  python3 -m venv venv"
-    echo "  source venv/bin/activate"
-    echo "  pip install -e ."
+# 检查 PDM
+if ! command -v pdm &> /dev/null; then
+    echo "[错误] PDM 未安装或不在 PATH 中"
+    echo ""
+    echo "请先运行: pip install -U pdm"
+    echo "或运行迁移脚本: python3 migrate_to_pdm.py"
     echo ""
     exit 1
 fi
 
+echo "[OK] PDM 已就绪"
+echo ""
+
 # 启动后端
 echo "[1/2] 启动后端服务器..."
-source venv/bin/activate
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload &
+pdm run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload &
 BACKEND_PID=$!
 
 # 等待后端启动

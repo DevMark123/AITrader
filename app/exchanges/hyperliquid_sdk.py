@@ -96,7 +96,7 @@ class HyperliquidSDK(BaseExchange):
 
         # 请求限流 - 记录上次请求时间
         self._last_request_time: float = 0
-        self._min_request_interval: float = 0.5  # 最小请求间隔（秒）- 增加到500ms以避免429错误
+        self._min_request_interval: float = 1.0  # 最小请求间隔（秒）- 增加到1秒以避免429错误
 
         # 持仓缓存 - 存储持仓的开仓时间
         # 格式: { "symbol": { "side": "long/short", "open_time": 毫秒时间戳, "quantity": 数量 } }
@@ -127,10 +127,13 @@ class HyperliquidSDK(BaseExchange):
 
         self._last_request_time = time.time()
 
-    async def _retry_on_429(self, func, *args, max_retries=3, **kwargs):
+    async def _retry_on_429(self, func, *args, max_retries=5, **kwargs):
         """当遇到HTTP 429时自动重试（带指数退避和超时保护）。"""
         from hyperliquid.utils.error import ClientError
         from app.config import settings
+        import time  # 用于性能计时
+
+        start_time = time.time()
 
         for attempt in range(max_retries):
             try:
@@ -139,21 +142,42 @@ class HyperliquidSDK(BaseExchange):
                     asyncio.to_thread(func, *args, **kwargs),
                     timeout=settings.EXCHANGE_TIMEOUT_SECONDS
                 )
+
+                # 记录成功的请求
+                duration = time.time() - start_time
+                if duration > 3.0:  # 超过3秒的请求记录为警告
+                    logger.warning(
+                        f"⚠️ API 请求响应较慢: {func.__name__} "
+                        f"耗时 {duration:.2f}秒 (尝试 {attempt + 1}/{max_retries})"
+                    )
+                else:
+                    logger.debug(
+                        f"✅ API 请求成功: {func.__name__} "
+                        f"耗时 {duration:.2f}秒"
+                    )
+
                 return result
             except asyncio.TimeoutError:
                 if attempt < max_retries - 1:
+                    # 指数退避策略：2秒、4秒、8秒、16秒
+                    wait_time = min(2 ** (attempt + 1), 16)
                     logger.warning(
                         f"请求超时（超过{settings.EXCHANGE_TIMEOUT_SECONDS}秒），"
-                        f"第 {attempt + 1}/{max_retries} 次重试..."
+                        f"第 {attempt + 1}/{max_retries} 次重试，"
+                        f"等待 {wait_time} 秒..."
                     )
-                    await asyncio.sleep(1)  # 短暂等待后重试
+                    await asyncio.sleep(wait_time)
                 else:
-                    logger.error(f"请求超时，已重试 {max_retries} 次，放弃")
+                    total_time = time.time() - start_time
+                    logger.error(
+                        f"请求超时，已重试 {max_retries} 次，"
+                        f"总耗时 {total_time:.2f}秒，放弃"
+                    )
                     raise NetworkError(f"请求超时: {func.__name__}")
             except ClientError as e:
                 if e.status == 429 and attempt < max_retries - 1:
-                    # 指数退避: 1s, 2s, 4s
-                    backoff_time = 2 ** attempt
+                    # 指数退避: 2s, 4s, 8s, 16s
+                    backoff_time = min(2 ** (attempt + 1), 16)
                     logger.warning(
                         f"遇到HTTP 429限流，第 {attempt + 1}/{max_retries} 次重试，"
                         f"等待 {backoff_time} 秒..."
@@ -166,7 +190,7 @@ class HyperliquidSDK(BaseExchange):
                     raise
             except Exception as e:
                 # 其他错误直接抛出
-                raise
+                raise NetworkError(f"请求失败: {e}")
 
     def _is_connection_expired(self) -> bool:
         """检查连接是否已过期。
@@ -224,17 +248,26 @@ class HyperliquidSDK(BaseExchange):
     async def connect(self) -> bool:
         """建立连接。"""
         try:
+            # 记录总开始时间
+            connect_start = time.time()
+
             # 先关闭旧连接（如果存在）
             if self._is_connected:
                 await self.disconnect()
 
-            # 获取meta信息（包含所有币种列表，添加超时保护）
+            # ========================================
+            # 第1步: 获取 meta 信息（已有超时保护）
+            # ========================================
             await self._rate_limit()
+            step_start = time.time()
+            logger.debug("开始获取 Hyperliquid meta 信息...")
+
             try:
                 self._meta = await asyncio.wait_for(
                     asyncio.to_thread(self.info.meta),
                     timeout=settings.EXCHANGE_TIMEOUT_SECONDS
                 )
+                logger.debug(f"✅ Meta 信息获取成功 (耗时: {time.time()-step_start:.3f}秒)")
             except asyncio.TimeoutError:
                 raise NetworkError(f"获取 meta 信息超时（超过{settings.EXCHANGE_TIMEOUT_SECONDS}秒）")
 
@@ -250,27 +283,47 @@ class HyperliquidSDK(BaseExchange):
 
                 self._asset_map[asset_name] = idx
 
-            logger.debug(f"Hyperliquid SDK 连接成功，已加载 {len(self._asset_map)} 个交易对")
+            logger.debug(f"已加载 {len(self._asset_map)} 个交易对")
 
-            # 获取钱包account对象
+            # ========================================
+            # 第2步: 获取钱包 account 对象
+            # ========================================
+            step_start = time.time()
+            logger.debug("开始生成钱包地址...")
             wallet_address = self._get_wallet_address()
+            logger.debug(f"✅ 钱包地址生成完成: {wallet_address[:10]}... (耗时: {time.time()-step_start:.3f}秒)")
 
-            # 🔍 调试日志：显示配置信息
+            # ========================================
+            # 第3步: 初始化 Exchange 实例（使用预获取的 meta）
+            # ========================================
+            step_start = time.time()
+            logger.debug("开始初始化 Exchange 实例...")
+
+            try:
+                # ✅ 关键修改：传递预获取的 meta，并添加超时保护
+                self.exchange = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        Exchange,
+                        wallet=self.account,
+                        base_url=self.base_url,
+                        meta=self._meta,  # ✅ 传递预获取的 meta，避免重复请求
+                        vault_address=None,
+                        account_address=self.address,
+                    ),
+                    timeout=5.0  # ✅ 添加 5 秒超时保护
+                )
+                logger.debug(f"✅ Exchange 实例初始化成功 (耗时: {time.time()-step_start:.3f}秒)")
+            except asyncio.TimeoutError:
+                raise NetworkError("Exchange 实例初始化超时（超过5秒）")
+
+            # ========================================
+            # 第4步: 验证连接配置
+            # ========================================
             logger.info(f"🔍 Hyperliquid 配置:")
             logger.info(f"  - testnet: {self.testnet}")
             logger.info(f"  - base_url: {self.base_url}")
             logger.info(f"  - wallet_address: {self.address}")
 
-            # 初始化Exchange实例
-            # Exchange需要eth_account.signers.local.LocalAccount对象作为第一个参数
-            self.exchange = Exchange(
-                wallet=self.account,
-                base_url=self.base_url,        # ✅ 修正参数顺序：第2个参数
-                vault_address=None,            # ✅ 明确指定：第3个参数
-                account_address=self.address,  # ✅ 明确指定：第4个参数
-            )
-
-            # 🔍 调试日志：确认 Exchange 实例配置
             logger.info(f"🔍 Exchange 实例:")
             logger.info(f"  - exchange.base_url: {self.exchange.base_url}")
             logger.info(f"  - exchange.wallet.address: {self.exchange.wallet.address}")
@@ -282,11 +335,12 @@ class HyperliquidSDK(BaseExchange):
             self._is_connected = True
             self._last_connect_attempt_time = time.time()  # 记录成功连接的时间
 
-            logger.info(f"SDK 连接已建立（TTL: {self._connection_ttl:.0f}秒）")
+            total_duration = time.time() - connect_start
+            logger.info(f"✅ SDK 连接已建立（TTL: {self._connection_ttl:.0f}秒，总耗时: {total_duration:.3f}秒）")
             return True
 
         except Exception as e:
-            logger.error(f"Hyperliquid SDK 连接失败: {e}")
+            logger.error(f"❌ Hyperliquid SDK 连接失败: {e}")
             self._is_connected = False
             # 不在这里更新 _last_connect_attempt_time，因为会在 _ensure_connection 中更新
             raise NetworkError(f"连接失败: {e}")
