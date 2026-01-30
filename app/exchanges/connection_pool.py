@@ -25,6 +25,10 @@ class ExchangeConnectionPool:
         self._max_connections = 50  # 最大连接数限制（新增）
         self._cleanup_task: Optional[asyncio.Task] = None
 
+        # 并发控制：防止多个协程同时创建同一个连接
+        self._creation_locks: Dict[str, asyncio.Lock] = {}  # 每个trader_id一个锁
+        self._global_lock = asyncio.Lock()  # 全局锁，用于管理creation_locks
+
         # 启动后台清理任务
         self._start_cleanup_task()
 
@@ -83,51 +87,66 @@ class ExchangeConnectionPool:
         """
         import time
 
-        # 检查是否已存在
+        # 检查是否已存在（快速路径，无锁）
         if trader_id in self._pool:
             conn_info = self._pool[trader_id]
             conn_info["last_used"] = time.time()
-            logger.debug(f"复用现有连接: {trader_id}")
+            logger.debug(f"✅ 复用现有连接: {trader_id}")
             return conn_info["exchange"]
 
-        # 检查连接池是否已满
-        if len(self._pool) >= self._max_connections:
-            logger.warning(
-                f"连接池已满 ({len(self._pool)}/{self._max_connections})，"
-                f"尝试清理空闲连接"
-            )
-            await self._cleanup_idle_connections()
+        # 获取或创建该trader_id的专用锁
+        async with self._global_lock:
+            if trader_id not in self._creation_locks:
+                self._creation_locks[trader_id] = asyncio.Lock()
+            lock = self._creation_locks[trader_id]
 
-            # 如果清理后仍然满了，拒绝创建新连接
+        # 使用专用锁，确保同一trader_id只有一个协程在创建连接
+        async with lock:
+            # 再次检查，可能在等待锁的过程中已被其他协程创建
+            if trader_id in self._pool:
+                conn_info = self._pool[trader_id]
+                conn_info["last_used"] = time.time()
+                logger.debug(f"✅ 复用现有连接（等待后）: {trader_id}")
+                return conn_info["exchange"]
+
+            # 检查连接池是否已满
             if len(self._pool) >= self._max_connections:
-                error_msg = (
-                    f"连接池已满，无法创建新连接: {trader_id} "
-                    f"(当前连接数: {len(self._pool)}/{self._max_connections})"
+                logger.warning(
+                    f"连接池已满 ({len(self._pool)}/{self._max_connections})，"
+                    f"尝试清理空闲连接"
                 )
-                logger.error(error_msg)
-                raise RuntimeError(error_msg)
+                await self._cleanup_idle_connections()
 
-        # 创建新连接
-        logger.info(f"创建新连接: {trader_id} (exchange_type={exchange_type})")
+                # 如果清理后仍然满了，拒绝创建新连接
+                if len(self._pool) >= self._max_connections:
+                    error_msg = (
+                        f"连接池已满，无法创建新连接: {trader_id} "
+                        f"(当前连接数: {len(self._pool)}/{self._max_connections})"
+                    )
+                    logger.error(error_msg)
+                    raise RuntimeError(error_msg)
 
-        from app.exchanges.factory import ExchangeFactory
-        exchange = ExchangeFactory.create(exchange_type, config)
+            # 创建新连接
+            logger.info(f"🔄 创建新连接: {trader_id} (exchange_type={exchange_type})")
 
-        # 先连接
-        await exchange.connect()
+            from app.exchanges.factory import ExchangeFactory
+            exchange = ExchangeFactory.create(exchange_type, config)
 
-        # 存入连接池
-        self._pool[trader_id] = {
-            "exchange": exchange,
-            "last_used": time.time(),
-            "exchange_type": exchange_type
-        }
+            # 先连接
+            await exchange.connect()
 
-        logger.info(
-            f"连接已创建并加入池: {trader_id} "
-            f"(池连接数: {len(self._pool)}/{self._max_connections})"
-        )
-        return exchange
+            # 存入连接池
+            self._pool[trader_id] = {
+                "exchange": exchange,
+                "last_used": time.time(),
+                "exchange_type": exchange_type
+            }
+
+            logger.info(
+                f"✅ 连接已创建并加入池: {trader_id} "
+                f"(池连接数: {len(self._pool)}/{self._max_connections})"
+            )
+            return exchange
 
     async def remove(self, trader_id: str):
         """移除并关闭连接。

@@ -34,6 +34,10 @@ export interface SystemStatus {
   is_running: boolean;
   last_update: string;
   account_state?: AccountStateDetail;
+  // 缓存状态
+  cached?: boolean;
+  cache_expires_at?: string | null;
+  cache_ttl_seconds?: number;
 }
 
 export interface AccountStateDetail {

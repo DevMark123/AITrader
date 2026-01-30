@@ -148,9 +148,58 @@ function TraderStatus({ traderId }: { traderId: string }) {
     timestamp: new Date().toISOString()
   };
 
+  // 计算缓存剩余时间
+  const getCacheStatus = () => {
+    if (!status.cache_expires_at || status.cached === false) {
+      return { isCached: false, remainingSeconds: 0, text: '实时', color: 'text-green' };
+    }
+
+    const expiresAt = new Date(status.cache_expires_at).getTime();
+    const now = Date.now();
+    const remainingMs = expiresAt - now;
+    const remainingSeconds = Math.max(0, Math.floor(remainingMs / 1000));
+
+    if (remainingSeconds <= 0) {
+      return { isCached: false, remainingSeconds: 0, text: '即将刷新', color: 'text-yellow' };
+    }
+
+    const minutes = Math.floor(remainingSeconds / 60);
+    const seconds = remainingSeconds % 60;
+
+    if (minutes > 0) {
+      return {
+        isCached: true,
+        remainingSeconds,
+        text: `缓存 (${minutes}分${seconds}秒后刷新)`,
+        color: remainingSeconds < 30 ? 'text-yellow' : 'text-binance-muted'
+      };
+    } else {
+      return {
+        isCached: true,
+        remainingSeconds,
+        text: `缓存 (${seconds}秒后刷新)`,
+        color: remainingSeconds < 30 ? 'text-yellow' : 'text-binance-muted'
+      };
+    }
+  };
+
+  const cacheStatus = getCacheStatus();
+
   return (
     <div className="glass-card p-6">
-      <h3 className="text-lg font-semibold mb-4">{t('accountEquity')}</h3>
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-lg font-semibold">{t('accountEquity')}</h3>
+        <div className="flex items-center gap-2 text-xs">
+          <span className={`px-2 py-1 rounded ${cacheStatus.isCached ? 'bg-binance-muted/20' : 'bg-green/20'} ${cacheStatus.isCached ? 'text-binance-muted' : 'text-green'} font-medium`}>
+            {cacheStatus.text}
+          </span>
+          {status.cache_ttl_seconds && (
+            <span className="text-gray-500">
+              TTL: {status.cache_ttl_seconds}秒
+            </span>
+          )}
+        </div>
+      </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <div className="text-sm text-binance-muted mb-1">{t('totalEquity')}</div>

@@ -1,8 +1,8 @@
 """Hyperliquid市场数据获取器。
 
 从Hyperliquid获取详细的市场数据用于AI决策：
-- 24条1小时K线（1天数据）
-- 12条15分钟K线（3小时数据）
+- 12条1小时K线（12小时数据）
+- 6条15分钟K线（1.5小时数据）
 - 订单簿深度
 - 资金费率
 - 24小时统计数据
@@ -76,8 +76,8 @@ class HyperliquidMarketDataFetcher:
                 - volume_24h: 24小时成交量
                 - high_24h: 24小时最高价
                 - low_24h: 24小时最低价
-                - klines_1h: 1小时K线列表（24根，1天数据）
-                - klines_15m: 15分钟K线列表（12根，3小时数据）
+                - klines_1h: 1小时K线列表（12根，12小时数据）
+                - klines_15m: 15分钟K线列表（6根，1.5小时数据）
                 - orderbook: 订单簿深度
                 - funding_rate: 资金费率
                 - open_interest: 持仓量
@@ -89,20 +89,39 @@ class HyperliquidMarketDataFetcher:
         coin = symbol.replace("USDT", "").replace("-PERP", "")
 
         logger.info(f"获取 {coin} 的完整市场数据（Hyperliquid）")
+        start_time = time.time()
 
         try:
-            # 并发获取所有数据
+            # 并发获取所有数据（带详细日志）
+            api_start = time.time()
+            logger.debug(f"  [{coin}] 开始并发获取5个API...")
+
             results = await asyncio.gather(
                 self.exchange.get_ticker_24h(coin),
-                self.exchange.get_klines(coin, "1h", 24),
-                self.exchange.get_klines(coin, "15m", 12),
+                self.exchange.get_klines(coin, "1h", 12),
+                self.exchange.get_klines(coin, "15m", 6),
                 self.exchange.get_orderbook(coin, 10),
                 self.exchange.get_funding_rate(coin),
                 return_exceptions=True
             )
 
+            api_duration = time.time() - api_start
+            logger.info(f"  [{coin}] 5个API并发获取完成，耗时 {api_duration:.2f}秒")
+
             # 解析结果
             ticker, klines_1h, klines_15m, orderbook, funding = results
+
+            # 记录每个API的结果状态
+            if isinstance(ticker, Exception):
+                logger.warning(f"  [{coin}] ticker获取失败: {ticker}")
+            if isinstance(klines_1h, Exception):
+                logger.warning(f"  [{coin}] 1hK线获取失败: {klines_1h}")
+            if isinstance(klines_15m, Exception):
+                logger.warning(f"  [{coin}] 15mK线获取失败: {klines_15m}")
+            if isinstance(orderbook, Exception):
+                logger.warning(f"  [{coin}] orderbook获取失败: {orderbook}")
+            if isinstance(funding, Exception):
+                logger.warning(f"  [{coin}] funding_rate获取失败: {funding}")
 
             # 组装数据
             data = {
@@ -121,8 +140,10 @@ class HyperliquidMarketDataFetcher:
                 "exchange": "hyperliquid"
             }
 
+            total_duration = time.time() - start_time
             logger.info(
-                f"成功获取 {coin} 数据: 价格=${data['current_price']:.2f}, "
+                f"✅ [{coin}] 数据获取成功，总耗时 {total_duration:.2f}秒 | "
+                f"价格=${data['current_price']:.2f}, "
                 f"24h涨跌={data['price_change_24h']:+.2f}%, "
                 f"1hK线={len(data['klines_1h'])}根, "
                 f"15mK线={len(data['klines_15m'])}根"
@@ -145,23 +166,28 @@ class HyperliquidMarketDataFetcher:
         """
         await self._ensure_connection()
 
-        logger.info(f"批量获取 {len(symbols)} 个币种的市场数据（Hyperliquid）")
+        logger.info(f"🔄 批量获取 {len(symbols)} 个币种的市场数据（Hyperliquid）")
+        fetch_all_start = time.time()
 
         # 并发获取所有币种数据
+        logger.debug(f"  创建 {len(symbols)} 个并发任务...")
         tasks = [self.fetch_symbol_data(symbol) for symbol in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        fetch_all_duration = time.time() - fetch_all_start
+        logger.info(f"⏱️ 批量获取API调用完成，总耗时 {fetch_all_duration:.2f}秒")
 
         # 组装结果
         market_data = {}
         for symbol, result in zip(symbols, results):
             if isinstance(result, Exception):
-                logger.error(f"获取 {symbol} 数据失败: {result}")
+                logger.error(f"  ❌ 获取 {symbol} 数据失败: {result}")
             else:
                 coin = symbol.replace("USDT", "").replace("-PERP", "")
                 market_data[coin + "USDT"] = result  # 统一使用USDT后缀
 
         successful = len(market_data)
-        logger.info(f"批量获取完成: {successful}/{len(symbols)} 个币种成功")
+        logger.info(f"✅ 批量获取完成: {successful}/{len(symbols)} 个币种成功，总耗时 {fetch_all_duration:.2f}秒")
 
         return market_data
 
@@ -284,3 +310,53 @@ async def test_hyperliquid_market_data():
 
 if __name__ == "__main__":
     asyncio.run(test_hyperliquid_market_data())
+
+
+async def fetch_market_data_via_exchange(
+    exchange: 'HyperliquidSDK',
+    symbols: List[str]
+) -> Dict[str, Dict]:
+    """使用已存在的SDK连接获取市场数据（避免重复连接）。
+
+    这是方案A的核心函数，用于复用交易器已建立的SDK连接，
+    而不是创建新的连接，从而避免多次SDK连接导致的超时问题。
+
+    Args:
+        exchange: 已建立的HyperliquidSDK实例（来自交易器的executor.exchange）
+        symbols: 币种符号列表
+
+    Returns:
+        Dict[str, Dict]: 币种到市场数据的映射
+    """
+    logger.info(f"🔄 复用现有SDK连接获取 {len(symbols)} 个币种的市场数据")
+    fetch_all_start = time.time()
+
+    # 使用现有的SDK实例创建临时fetcher
+    temp_fetcher = HyperliquidMarketDataFetcher(use_placeholder_key=True)
+    temp_fetcher.exchange = exchange  # 直接使用传入的SDK连接
+    temp_fetcher._connected = True    # 标记为已连接
+
+    try:
+        logger.debug(f"  创建 {len(symbols)} 个并发任务...")
+        tasks = [temp_fetcher.fetch_symbol_data(symbol) for symbol in symbols]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        fetch_all_duration = time.time() - fetch_all_start
+        logger.info(f"⏱️ 批量获取API调用完成，总耗时 {fetch_all_duration:.2f}秒")
+
+        market_data = {}
+        for symbol, result in zip(symbols, results):
+            if isinstance(result, Exception):
+                logger.error(f"  ❌ 获取 {symbol} 数据失败: {result}")
+            else:
+                coin = symbol.replace("USDT", "").replace("-PERP", "")
+                market_data[coin + "USDT"] = result  # 统一使用USDT后缀
+
+        successful = len(market_data)
+        logger.info(f"✅ 批量获取完成: {successful}/{len(symbols)} 个币种成功，总耗时 {fetch_all_duration:.2f}秒")
+
+        return market_data
+    finally:
+        # 不关闭连接（因为连接不属于我们）
+        temp_fetcher.exchange = None
+        temp_fetcher._connected = False

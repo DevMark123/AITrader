@@ -86,6 +86,13 @@ class HyperliquidSDK(BaseExchange):
         # 创建Info实例（查询接口）
         self.info = Info(self.base_url, skip_ws=True)
 
+        # 禁用代理：如果 info 有 _session 属性，清除代理设置
+        if hasattr(self.info, '_session') and self.info._session:
+            # httpx.AsyncClient 使用 proxies=None 禁用代理
+            if hasattr(self.info._session, 'proxies'):
+                self.info._session.proxies = None
+            logger.debug("已禁用 Hyperliquid Info 实例的代理")
+
         # Exchange实例（交易接口）- 延迟初始化
         self.exchange = None
         self.address = None
@@ -96,7 +103,7 @@ class HyperliquidSDK(BaseExchange):
 
         # 请求限流 - 记录上次请求时间
         self._last_request_time: float = 0
-        self._min_request_interval: float = 1.0  # 最小请求间隔（秒）- 增加到1秒以避免429错误
+        self._min_request_interval: float = 0.7  # 最小请求间隔（秒）- 优化：1.0秒→0.7秒
 
         # 持仓缓存 - 存储持仓的开仓时间
         # 格式: { "symbol": { "side": "long/short", "open_time": 毫秒时间戳, "quantity": 数量 } }
@@ -127,8 +134,14 @@ class HyperliquidSDK(BaseExchange):
 
         self._last_request_time = time.time()
 
-    async def _retry_on_429(self, func, *args, max_retries=5, **kwargs):
-        """当遇到HTTP 429时自动重试（带指数退避和超时保护）。"""
+    async def _retry_on_429(self, func, *args, max_retries=2, **kwargs):
+        """当遇到HTTP 429时自动重试（带指数退避和超时保护）。
+
+        优化：减少重试次数和等待时间，避免长时间阻塞
+        - 重试次数：从5次减少到2次
+        - 最长等待：从16秒减少到4秒
+        - 最坏情况：2次 × 15秒超时 + 4秒等待 = 34秒
+        """
         from hyperliquid.utils.error import ClientError
         from app.config import settings
         import time  # 用于性能计时
@@ -159,8 +172,8 @@ class HyperliquidSDK(BaseExchange):
                 return result
             except asyncio.TimeoutError:
                 if attempt < max_retries - 1:
-                    # 指数退避策略：2秒、4秒、8秒、16秒
-                    wait_time = min(2 ** (attempt + 1), 16)
+                    # 优化的指数退避策略：2秒、4秒（最多4秒）
+                    wait_time = min(2 ** (attempt + 1), 4)
                     logger.warning(
                         f"请求超时（超过{settings.EXCHANGE_TIMEOUT_SECONDS}秒），"
                         f"第 {attempt + 1}/{max_retries} 次重试，"
@@ -176,8 +189,8 @@ class HyperliquidSDK(BaseExchange):
                     raise NetworkError(f"请求超时: {func.__name__}")
             except ClientError as e:
                 if e.status == 429 and attempt < max_retries - 1:
-                    # 指数退避: 2s, 4s, 8s, 16s
-                    backoff_time = min(2 ** (attempt + 1), 16)
+                    # 优化的指数退避: 2s, 4s（最多4秒）
+                    backoff_time = min(2 ** (attempt + 1), 4)
                     logger.warning(
                         f"遇到HTTP 429限流，第 {attempt + 1}/{max_retries} 次重试，"
                         f"等待 {backoff_time} 秒..."
@@ -312,6 +325,13 @@ class HyperliquidSDK(BaseExchange):
                     ),
                     timeout=5.0  # ✅ 添加 5 秒超时保护
                 )
+
+                # 禁用代理：如果 exchange 有 _session 属性，清除代理设置
+                if hasattr(self.exchange, '_session') and self.exchange._session:
+                    if hasattr(self.exchange._session, 'proxies'):
+                        self.exchange._session.proxies = None
+                    logger.debug("✅ 已禁用 Hyperliquid Exchange 实例的代理")
+
                 logger.debug(f"✅ Exchange 实例初始化成功 (耗时: {time.time()-step_start:.3f}秒)")
             except asyncio.TimeoutError:
                 raise NetworkError("Exchange 实例初始化超时（超过5秒）")
@@ -1857,14 +1877,14 @@ class HyperliquidSDK(BaseExchange):
             ValueError: 不支持的参数
         """
         try:
+            # 标准化币种符号（移除USDT等后缀）
+            coin = symbol.replace("USDT", "").replace("-PERP", "")
+
             # 确保连接有效
             await self._ensure_connection()
 
             # 应用请求限流
             await self._rate_limit()
-
-            # 标准化币种符号（移除USDT等后缀）
-            coin = symbol.replace("USDT", "").replace("-PERP", "")
 
             # 验证时间间隔
             valid_intervals = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"]
@@ -1908,6 +1928,7 @@ class HyperliquidSDK(BaseExchange):
                     continue
 
             logger.info(f"成功获取 {len(result)} 条K线数据")
+
             return result
 
         except Exception as e:
@@ -1929,14 +1950,14 @@ class HyperliquidSDK(BaseExchange):
             ExchangeError: 获取失败
         """
         try:
+            # 标准化币种符号
+            coin = symbol.replace("USDT", "").replace("-PERP", "")
+
             # 确保连接有效
             await self._ensure_connection()
 
             # 应用请求限流
             await self._rate_limit()
-
-            # 标准化币种符号
-            coin = symbol.replace("USDT", "").replace("-PERP", "")
 
             logger.info(f"获取订单簿: {coin} (深度: {depth})")
 
@@ -1945,11 +1966,12 @@ class HyperliquidSDK(BaseExchange):
 
             if not orderbook:
                 logger.warning(f"未获取到订单簿数据: {coin}")
-                return {
+                result = {
                     "bids": [],
                     "asks": [],
                     "timestamp": int(time.time() * 1000)
                 }
+                return result
 
             # 解析订单簿数据
             result = self._parse_orderbook_data(orderbook, depth)
@@ -1982,14 +2004,14 @@ class HyperliquidSDK(BaseExchange):
             ExchangeError: 获取失败
         """
         try:
+            # 标准化币种符号
+            coin = symbol.replace("USDT", "").replace("-PERP", "")
+
             # 确保连接有效
             await self._ensure_connection()
 
             # 应用请求限流
             await self._rate_limit()
-
-            # 标准化币种符号
-            coin = symbol.replace("USDT", "").replace("-PERP", "")
 
             logger.info(f"获取资金费率: {coin}")
 
@@ -2007,12 +2029,13 @@ class HyperliquidSDK(BaseExchange):
 
             if not funding_history or len(funding_history) == 0:
                 logger.warning(f"未获取到资金费率数据: {coin}")
-                return {
+                result = {
                     "symbol": coin,
                     "funding_rate": 0.0,
                     "timestamp": end_time,
                     "time": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(end_time / 1000))
                 }
+                return result
 
             # 获取最新的资金费率（列表最后一个）
             latest_funding = funding_history[-1]

@@ -22,6 +22,7 @@ from app.utils.helpers import (
     calculate_pnl,
     calculate_roi,
 )
+from app.utils.cache import APICache
 
 __all__ = [
     "logger",
@@ -40,4 +41,5 @@ __all__ = [
     "is_valid_percentage",
     "calculate_pnl",
     "calculate_roi",
+    "APICache",
 ]
