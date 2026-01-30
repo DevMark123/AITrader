@@ -353,9 +353,10 @@ function AIModelForm({
             className="glass-input w-full"
           >
             <option value="deepseek">DeepSeek</option>
-            <option value="qwen">Qwen</option>
+            <option value="qwen">Qwen (通义千问)</option>
+            <option value="volcengine">Volcengine (火山引擎)</option>
             <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic</option>
+            <option value="anthropic">Anthropic (Claude)</option>
             <option value="custom">Custom</option>
           </select>
         </div>
