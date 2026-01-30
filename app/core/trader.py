@@ -33,7 +33,7 @@ class TraderConfig:
     max_positions: int = None  # 从settings读取，None表示使用默认值
     min_risk_reward_ratio: float = None  # 从settings读取，None表示使用默认值
     cycle_interval_seconds: int = 180  # 3分钟
-    ai_provider: str = "deepseek"
+    ai_provider: Optional[str] = None  # 默认从settings读取
     ai_api_key: Optional[str] = None
     custom_strategy: Optional[str] = None
 
@@ -57,6 +57,9 @@ class TraderConfig:
             self.max_positions = settings.MAX_POSITIONS
         if self.min_risk_reward_ratio is None:
             self.min_risk_reward_ratio = settings.MIN_RISK_REWARD_RATIO
+        # 如果未指定ai_provider，使用默认配置（现在从数据库读取）
+        if self.ai_provider is None:
+            self.ai_provider = "deepseek"  # 默认使用 deepseek
 
         if self.watch_symbols is None:
             # 默认监控主流币种
@@ -87,14 +90,16 @@ class TraderStatus:
 class Trader:
     """交易器类 - 负责单个交易实例的交易逻辑。"""
 
-    def __init__(self, config: TraderConfig, user_id: Optional[str] = None):
+    def __init__(self, config: TraderConfig, db: Optional["AsyncSession"] = None, user_id: Optional[str] = None):
         """初始化交易器。
 
         Args:
             config: 交易器配置
-            user_id: 用户ID（用于数据库记录）
+            db: 数据库会话（用于获取AI API配置）
+            user_id: 用户ID（用于数据库记录和API配置）
         """
         self.config = config
+        self.db = db  # 保存数据库会话
         self.user_id = user_id or "default_user"  # 默认用户ID
         self.status = TraderStatus()
 
@@ -117,11 +122,15 @@ class Trader:
     async def initialize(self):
         """初始化交易器（创建决策引擎和执行器）。"""
         try:
-            # 1. 创建决策引擎
+            # 1. 创建决策引擎（传入db和user_id用于获取API配置）
             self.decision_engine = create_decision_engine(
-                ai_provider=self.config.ai_provider,
-                ai_api_key=self.config.ai_api_key
+                db=self.db,
+                user_id=self.user_id,
+                ai_provider=self.config.ai_provider
             )
+
+            # 1.1 初始化AI服务（从数据库加载API密钥）
+            await self.decision_engine.initialize_ai_service()
 
             # 2. 创建交易执行器
             mode = ExecutionMode.PAPER if self.config.execution_mode == "paper" else ExecutionMode.LIVE
@@ -318,90 +327,101 @@ class Trader:
         Returns:
             交易上下文数据
         """
-        from app.core.hyperliquid_market_data import HyperliquidMarketDataFetcher
+        # 方案A：复用交易器已建立的SDK连接，避免重复连接
+        from app.core.hyperliquid_market_data import fetch_market_data_via_exchange
 
-        # 创建市场数据获取器（使用占位私钥，仅查询数据）
-        hl_fetcher = HyperliquidMarketDataFetcher(use_placeholder_key=True)
+        # 获取账户信息（从模拟执行器）
+        account_status = await self.executor.get_account_status()
+        account_info = {
+            "total_equity": account_status["total_balance"],
+            "available_balance": account_status["available_balance"],
+            "total_pnl_pct": account_status.get("total_pnl_pct", 0),
+            "margin_used_pct": account_status.get("margin_used_pct", 0),
+            "position_count": len(account_status.get("positions", []))
+        }
 
+        # 获取真实持仓（从模拟执行器）
+        all_positions = account_status.get("positions", [])
+        positions = []
+        for pos in all_positions:
+            # 计算持仓时长
+            holding_duration_minutes = 0
+            if pos.get("open_time"):
+                import time
+                current_time_ms = int(time.time() * 1000)
+                holding_duration_ms = current_time_ms - pos["open_time"]
+                holding_duration_minutes = holding_duration_ms // 60000
+
+            positions.append({
+                "symbol": pos["symbol"],
+                "side": pos["side"],
+                "entry_price": pos["entry_price"],
+                "mark_price": pos["current_price"],
+                "unrealized_pnl_pct": pos.get("unrealized_pnl_pct", 0),
+                "leverage": pos.get("leverage", 1),
+                "margin_used": pos.get("margin_used", 0),
+                "liquidation_price": pos.get("liquidation_price", 0),
+                "take_profit_price": pos.get("take_profit_price"),
+                "stop_loss_price": pos.get("stop_loss_price"),
+                "open_time": pos.get("open_time", 0),
+                "holding_duration_minutes": holding_duration_minutes,
+                "update_time": pos.get("open_time", 0)
+            })
+
+        logger.info(f"当前持仓数量: {len(positions)}")
+
+        # 获取市场数据 - 复用执行器的SDK连接（避免重复连接）
         try:
-            # 获取账户信息（从模拟执行器）
-            account_status = await self.executor.get_account_status()
-            account_info = {
-                "total_equity": account_status["total_balance"],
-                "available_balance": account_status["available_balance"],
-                "total_pnl_pct": account_status.get("total_pnl_pct", 0),
-                "margin_used_pct": account_status.get("margin_used_pct", 0),
-                "position_count": len(account_status.get("positions", []))
-            }
+            import asyncio
+            # 复用交易器已建立的SDK连接
+            exchange_sdk = self.executor.exchange
 
-            # 获取真实持仓（从模拟执行器）
-            all_positions = account_status.get("positions", [])
-            positions = []
-            for pos in all_positions:
-                # 计算持仓时长
-                holding_duration_minutes = 0
-                if pos.get("open_time"):
-                    import time
-                    current_time_ms = int(time.time() * 1000)
-                    holding_duration_ms = current_time_ms - pos["open_time"]
-                    holding_duration_minutes = holding_duration_ms // 60000
-
-                positions.append({
-                    "symbol": pos["symbol"],
-                    "side": pos["side"],
-                    "entry_price": pos["entry_price"],
-                    "mark_price": pos["current_price"],
-                    "unrealized_pnl_pct": pos.get("unrealized_pnl_pct", 0),
-                    "leverage": pos.get("leverage", 1),
-                    "margin_used": pos.get("margin_used", 0),
-                    "liquidation_price": pos.get("liquidation_price", 0),
-                    "take_profit_price": pos.get("take_profit_price"),
-                    "stop_loss_price": pos.get("stop_loss_price"),
-                    "open_time": pos.get("open_time", 0),
-                    "holding_duration_minutes": holding_duration_minutes,
-                    "update_time": pos.get("open_time", 0)
-                })
-
-            logger.info(f"当前持仓数量: {len(positions)}")
-
-            # 获取市场数据 - 使用Hyperliquid获取完整K线数据
-            market_data = await hl_fetcher.fetch_all(self.config.watch_symbols)
-
+            # 获取市场数据
+            market_data = await asyncio.wait_for(
+                fetch_market_data_via_exchange(
+                    exchange_sdk,
+                    self.config.watch_symbols
+                ),
+                timeout=60.0  # 60秒总超时
+            )
             logger.info(f"从Hyperliquid获取市场数据完成，币种数: {len(market_data)}")
+        except asyncio.TimeoutError:
+            logger.error("⏰ 获取市场数据超时（60秒），使用空数据继续")
+            market_data = {}
+        except Exception as e:
+            logger.error(f"❌ 获取市场数据失败: {e}，使用空数据继续")
+            market_data = {}
 
-            # 候选币种
-            candidate_coins = self.config.candidate_coins
+        # 候选币种
+        candidate_coins = self.config.candidate_coins
 
-            # 性能指标
-            total_pnl = sum(pos.get("unrealized_pnl", 0) for pos in all_positions)
-            total_balance = account_status["total_balance"]
-            initial_balance = self.config.account_equity
+        # 性能指标
+        total_pnl = sum(pos.get("unrealized_pnl", 0) for pos in all_positions)
+        total_balance = account_status["total_balance"]
+        initial_balance = self.config.account_equity
 
-            return_pct = ((total_balance - initial_balance) / initial_balance * 100) if initial_balance > 0 else 0
+        return_pct = ((total_balance - initial_balance) / initial_balance * 100) if initial_balance > 0 else 0
 
-            performance = {
-                "sharpe_ratio": 0.0,
-                "total_return_pct": return_pct,
-                "total_pnl": total_pnl
-            }
+        performance = {
+            "sharpe_ratio": 0.0,
+            "total_return_pct": return_pct,
+            "total_pnl": total_pnl
+        }
 
-            context = {
-                "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "call_count": self.status.cycle_count,
-                "runtime_minutes": (datetime.now() - self.status.start_time).total_seconds() / 60 if self.status.start_time else 0,
-                "account": account_info,
-                "positions": positions,
-                "market_data": market_data,
-                "candidate_coins": candidate_coins,
-                "performance": performance,
-                "exchange": "hyperliquid"  # 标记数据源
-            }
+        context = {
+            "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "call_count": self.status.cycle_count,
+            "runtime_minutes": (datetime.now() - self.status.start_time).total_seconds() / 60 if self.status.start_time else 0,
+            "account": account_info,
+            "positions": positions,
+            "market_data": market_data,
+            "candidate_coins": candidate_coins,
+            "performance": performance,
+            "exchange": "hyperliquid"  # 标记数据源
+        }
 
-            logger.info(f"交易上下文收集完成（Hyperliquid数据源）")
-            return context
-
-        finally:
-            await hl_fetcher.close()
+        logger.info(f"交易上下文收集完成（Hyperliquid数据源）")
+        return context
 
     async def _collect_context_binance(self) -> Dict[str, Any]:
         """收集交易上下文（使用币安数据源）。
@@ -872,7 +892,8 @@ class Trader:
             self._monitor_count += 1
 
             # 1. 获取当前持仓
-            positions = await self.executor.get_positions()
+            # ✅ 监控场景：使用缓存减少API调用
+            positions = await self.executor.get_positions(use_cache=True)
             logger.debug(
                 f"[{self.config.trader_id}] 持仓监控检查: "
                 f"当前持仓数={len(positions)}, "

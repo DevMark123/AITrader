@@ -253,6 +253,28 @@ async def delete_ai_model(db: AsyncSession, model_id: str, user_id: str) -> bool
     return True
 
 
+async def get_ai_api_key(db: AsyncSession, user_id: str, provider: str) -> str:
+    """获取指定provider的API密钥。
+
+    Args:
+        db: 数据库会话
+        user_id: 用户ID
+        provider: AI提供商 (deepseek/qwen/openai/anthropic/volcengine)
+
+    Returns:
+        API密钥字符串
+
+    Raises:
+        ValueError: 未找到对应provider的配置
+    """
+    models = await get_user_ai_models(db, user_id)
+    for model in models:
+        if model.provider == provider and model.enabled:
+            # 注意：数据库中的 api_key 是普通字符串，不是 SecretStr
+            return model.api_key
+    raise ValueError(f"未找到 {provider} 的API配置，请先在设置页面配置")
+
+
 # ============================================================================
 # Exchange CRUD
 # ============================================================================

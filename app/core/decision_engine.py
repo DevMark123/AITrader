@@ -44,6 +44,7 @@ class DecisionResult:
     decisions: List[TradingDecision]
     raw_response: str
     model: str
+    provider: str  # AI提供者（volcengine, deepseek, openai等）
     token_usage: Optional[Dict] = None
 
 
@@ -59,20 +60,30 @@ class DecisionEngine:
 
     def __init__(
         self,
-        ai_provider: str = "deepseek",
-        ai_api_key: Optional[str] = None,
+        db: Optional["AsyncSession"] = None,  # 数据库会话
+        user_id: Optional[str] = None,  # 用户ID
+        ai_provider: Optional[str] = None,
         **ai_kwargs
     ):
         """初始化决策引擎。
 
         Args:
-            ai_provider: AI服务提供商
-            ai_api_key: API密钥
+            db: 数据库会话（用于获取AI API配置）
+            user_id: 用户ID（用于获取AI API配置）
+            ai_provider: AI服务提供商（默认从settings读取）
             **ai_kwargs: 传递给AIService的其他参数
         """
+        # 如果未指定provider，使用默认配置
+        if ai_provider is None:
+            ai_provider = getattr(settings, 'DEFAULT_AI_PROVIDER', 'deepseek')
+
+        # 保存db和user_id，用于后续加载API密钥
+        self._db = db
+        self._user_id = user_id
+
+        # 创建AIService实例（暂不加载API密钥）
         self.ai_service = create_ai_service(
             provider=ai_provider,
-            api_key=ai_api_key,
             timeout=settings.AI_TIMEOUT_SECONDS,
             **ai_kwargs
         )
@@ -80,7 +91,18 @@ class DecisionEngine:
         # 提示词缓存
         self._system_prompt_cache = {}
 
-        logger.info(f"DecisionEngine初始化: AI提供商={ai_provider}")
+        logger.info(f"DecisionEngine初始化: AI提供商={ai_provider}, user_id={user_id}")
+
+    async def initialize_ai_service(self):
+        """初始化AI服务（从数据库加载API密钥）。
+
+        需要在调用 generate_decision() 之前调用此方法。
+        """
+        if self._db and self._user_id:
+            await self.ai_service.load_api_key_from_db(self._db, self._user_id)
+            logger.info(f"DecisionEngine AI服务已初始化，已加载API密钥")
+        else:
+            logger.warning("DecisionEngine: 未提供db或user_id，AI服务未加载API密钥")
 
     def build_system_prompt(
         self,
@@ -210,20 +232,20 @@ class DecisionEngine:
 **每次决策前，必须先分析当前市场类型**：
 
 ## 1. 震荡市判断标准
-- **日线**：12根日线在±5%区间波动，涨跌互现
-- **小时线**：8根1小时K线上涨3-5根，无连续趋势
+- **1小时线**：12根1小时K线在±5%区间波动，涨跌互现
+- **15分钟线**：6根15分钟K线上涨3-4根，无连续趋势
 - **波动率**：平均波动率 < 2.5%
 - **资金费率**：在±0.01%区间
 
 ## 2. 单边上涨判断标准
-- **日线**：5根日线至少4根上涨，涨幅 > 5%
-- **小时线**：8根K线至少6根上涨，或连续3根大涨
+- **1小时线**：12根K线至少8根上涨，或连续4根大涨
+- **15分钟线**：6根K线至少5根上涨
 - **成交量**：上涨放量
 - **资金费率**：偏正（>0.01%）
 
 ## 3. 单边下跌判断标准
-- **日线**：5根日线至少4根下跌，跌幅 > 5%
-- **小时线**：8根K线至少6根下跌，或连续3根大跌
+- **1小时线**：12根K线至少8根下跌，或连续4根大跌
+- **15分钟线**：6根K线至少5根下跌
 - **成交量**：下跌放量
 - **资金费率**：偏负（<-0.01%）
 
@@ -238,13 +260,13 @@ class DecisionEngine:
 **核心原则**：高抛低吸，支撑位做多，阻力位做空
 
 **开多条件**：
-- ✅ 价格接近24小时支撑位（距离 < 2%）
+- ✅ 价格接近12小时支撑位（距离 < 2%）
 - ✅ 最近2根K线止跌反弹
 - ✅ 盈亏比 ≥ 2:1
 - ✅ 信心度 ≥ 75
 
 **开空条件**：
-- ✅ 价格接近24小时阻力位（距离 < 2%）
+- ✅ 价格接近12小时阻力位（距离 < 2%）
 - ✅ 最近2根K线滞涨回调
 - ✅ 盈亏比 ≥ 2:1
 - ✅ 信心度 ≥ 75
@@ -261,7 +283,7 @@ class DecisionEngine:
 **核心原则**：顺势跟随，回调时入场
 
 **开多条件**：
-- ✅ 日线和1小时趋势一致向上
+- ✅ 1小时线整体趋势向上（12根中至少8根上涨）
 - ✅ 价格回调-3%~-5%
 - ✅ 回调时缩量，反弹时放量
 - ✅ 盈亏比 ≥ 2:1
@@ -280,7 +302,7 @@ class DecisionEngine:
 **核心原则**：顺势跟随，反弹时入场
 
 **开空条件**：
-- ✅ 日线和1小时趋势一致向下
+- ✅ 1小时线整体趋势向下（12根中至少8根下跌）
 - ✅ 价格反弹+3%~+5%
 - ✅ 反弹时缩量，下跌时放量
 - ✅ 盈亏比 ≥ 2:1
@@ -323,8 +345,8 @@ class DecisionEngine:
 **第一步: 思维链（必须包含两部分）**
 
 1️⃣ **市场环境诊断**：
-- 日线分析：...
-- 小时线分析：...
+- 1小时线分析：...
+- 15分钟线分析：...
 - 结论：当前是【震荡/单边上涨/单边下跌】市场
 - 理由：...
 
@@ -790,19 +812,22 @@ class DecisionEngine:
                 decisions=decisions,
                 raw_response=response.content,
                 model=response.model,
-                token_usage=response.usage.__dict__ if response.usage else None
+                provider=self.ai_service.provider,
+                token_usage=response.usage  # usage已经是dict，不需要转换
             )
 
             # 记录验证结果
             if validation_errors:
                 logger.warning(f"决策验证发现 {len(validation_errors)} 个错误: {validation_errors}")
             else:
-                logger.info(f"决策生成成功: {len(decisions)}个有效决策")
+                provider_display = f"[{self.ai_service.provider}] " if hasattr(self.ai_service, 'provider') else ""
+                logger.info(f"{provider_display}决策生成成功: {len(decisions)}个有效决策")
 
             return result
-
+ 
         except Exception as e:
-            logger.error(f"决策生成失败: {e}")
+            provider_display = f"[{self.ai_service.provider}] " if hasattr(self.ai_service, 'provider') else ""
+            logger.error(f"{provider_display}决策生成失败: {e}")
             raise
 
     def _extract_cot_trace(self, response: str) -> str:
@@ -1117,15 +1142,17 @@ class DecisionEngine:
 # ============================================================================
 
 def create_decision_engine(
-    ai_provider: str = "deepseek",
-    ai_api_key: Optional[str] = None,
+    db: Optional["AsyncSession"] = None,
+    user_id: Optional[str] = None,
+    ai_provider: Optional[str] = None,
     **kwargs
 ) -> DecisionEngine:
     """创建决策引擎实例（工厂函数）。
 
     Args:
-        ai_provider: AI服务提供商
-        ai_api_key: API密钥
+        db: 数据库会话（用于获取AI API配置）
+        user_id: 用户ID（用于获取AI API配置）
+        ai_provider: AI服务提供商（默认从settings读取）
         **kwargs: 其他参数
 
     Returns:
@@ -1133,13 +1160,16 @@ def create_decision_engine(
 
     Examples:
         >>> engine = create_decision_engine(
-        ...     ai_provider="deepseek",
-        ...     ai_api_key="your_api_key"
+        ...     db=db,
+        ...     user_id="user123",
+        ...     ai_provider="deepseek"
         ... )
+        >>> await engine.initialize_ai_service()  # 加载API密钥
     """
     return DecisionEngine(
+        db=db,
+        user_id=user_id,
         ai_provider=ai_provider,
-        ai_api_key=ai_api_key,
         **kwargs
     )
 

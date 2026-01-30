@@ -35,7 +35,7 @@ async def get_config():
             altcoin_leverage=settings.MAX_LEVERAGE_ALTCOIN,
             max_positions=settings.MAX_POSITIONS,
             cycle_interval_seconds=settings.TRADING_INTERVAL_MINUTES * 60,
-            ai_provider=settings.DEFAULT_AI_PROVIDER,
+            ai_provider="deepseek",  # 默认提供商
             custom_strategy=None,
         )
 

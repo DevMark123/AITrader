@@ -1,5 +1,6 @@
 """FastAPI主应用。"""
 
+import os
 import platform
 import asyncio
 
@@ -13,6 +14,17 @@ from app.api.schemas import APIResponse, ErrorResponse
 from app.api import api_router
 from app.config import settings
 from app.utils.logger import setup_logger, logger
+
+# ============================================================================
+# 清除代理环境变量（避免连接错误）
+# ============================================================================
+# 如果 .env 文件中设置了空值（HTTP_PROXY=），则清除系统环境变量
+# 这样可以防止 httpx/requests 等库自动使用代理
+proxy_vars = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']
+for var in proxy_vars:
+    if var in os.environ:
+        del os.environ[var]
+        print(f"✅ 已清除环境变量: {var}")
 
 # Windows 专用事件循环配置
 if platform.system() == "Windows":
@@ -41,7 +53,7 @@ async def lifespan(app: FastAPI):
     logger.info("=" * 80)
     logger.info(f"环境: {settings.ENVIRONMENT}")
     logger.info(f"调试模式: {settings.DEBUG}")
-    logger.info(f"API密钥已配置: {bool(settings.OPENAI_API_KEY.get_secret_value())}")
+    logger.info("AI API配置：请通过前端设置页面配置（/settings）")
 
     # 清理运行中的交易员状态（服务器重启后状态不一致问题）
     from app.services.crud import cleanup_running_traders_on_startup

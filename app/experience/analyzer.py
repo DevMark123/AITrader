@@ -25,36 +25,24 @@ class ExperienceAnalyzer:
         """初始化分析器。
 
         Args:
-            ai_provider: AI 服务提供商，默认从 settings 读取
-            ai_api_key: API 密钥
+            ai_provider: AI 服务提供商（默认 deepseek）
+            ai_api_key: API 密钥（必须提供）
         """
         if ai_provider is None:
-            ai_provider = settings.DEFAULT_AI_PROVIDER
+            ai_provider = "deepseek"  # 默认提供商
 
-        # 获取 API 密钥
+        # 注意：现在 API 密钥必须由调用者提供，不再从环境变量读取
+        # 请通过数据库配置获取 API 密钥
         if ai_api_key is None:
-            # 根据提供商获取对应的 API 密钥
-            if ai_provider == "deepseek":
-                # DeepSeek 使用 OPENAI_API_KEY（通过 OpenAI 兼容接口）
-                ai_api_key = settings.OPENAI_API_KEY.get_secret_value() if hasattr(settings, 'OPENAI_API_KEY') else None
-            elif ai_provider == "openai":
-                ai_api_key = settings.OPENAI_API_KEY.get_secret_value() if hasattr(settings, 'OPENAI_API_KEY') else None
-            elif ai_provider == "anthropic":
-                ai_api_key = settings.ANTHROPIC_API_KEY.get_secret_value() if hasattr(settings, 'ANTHROPIC_API_KEY') else None
+            logger.warning(f"ExperienceAnalyzer: 未提供 {ai_provider} 的 API 密钥，某些功能可能不可用")
+            ai_api_key = ""  # 设置为空字符串，实际调用时会失败
 
         # 直接创建 AIService 实例，传递所有参数
         # 对于 deepseek 和 openai，使用 custom provider 和自定义 base_url
         if ai_provider in ["deepseek", "openai"]:
             # 构建完整的 API 端点
-            if hasattr(settings, 'OPENAI_BASE_URL'):
-                base_url = settings.OPENAI_BASE_URL
-                # 如果 base_url 不包含 /chat/completions，添加它
-                if not base_url.endswith("/chat/completions"):
-                    base_url = base_url.rstrip('/') + "/chat/completions"
-            else:
-                base_url = "https://api.deepseek.com/v1/chat/completions"
-
-            model = settings.OPENAI_DEFAULT_MODEL if hasattr(settings, 'OPENAI_DEFAULT_MODEL') else "deepseek-chat"
+            base_url = "https://api.deepseek.com/v1/chat/completions"
+            model = "deepseek-chat"
 
             self.ai_service = AIService(
                 provider="custom",  # 使用 custom 绕过默认 key 查找

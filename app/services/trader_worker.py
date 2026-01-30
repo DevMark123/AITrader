@@ -67,14 +67,16 @@ class TraderWorkerManager:
         self,
         trader_model: TraderModel,
         ai_api_key: str,
-        exchange_config: dict
+        exchange_config: dict,
+        db: "AsyncSession" = None  # 新增：数据库会话
     ):
         """启动交易员的后台交易循环。
 
         Args:
             trader_model: 数据库中的交易员模型
-            ai_api_key: AI API密钥
+            ai_api_key: AI API密钥（已废弃，保留兼容性）
             exchange_config: 交易所配置
+            db: 数据库会话（用于获取AI API配置）
         """
         trader_id = trader_model.id
 
@@ -110,7 +112,7 @@ class TraderWorkerManager:
                 max_positions=settings.MAX_POSITIONS,  # 从配置读取
                 cycle_interval_seconds=trader_model.scan_interval_minutes * 60,
                 ai_provider=trader_model.ai_model.provider,
-                ai_api_key=ai_api_key,
+                ai_api_key=ai_api_key,  # 保留以兼容，但不再使用
                 custom_strategy=trader_model.custom_prompt,
                 execution_mode=execution_mode,
                 exchange_name=trader_model.exchange.type,
@@ -119,7 +121,7 @@ class TraderWorkerManager:
                 candidate_coins=candidate_coins  # 新增：候选币种列表
             )
 
-            trader = Trader(config)
+            trader = Trader(config, db=db, user_id=trader_model.user_id)
             await trader.initialize()
 
             # 启动交易器（设置is_running标志）

@@ -25,10 +25,31 @@ from app.services import crud
 from app.utils.logger import logger
 from app.models.database import Decision, Trader as TraderModel
 from app.exchanges.base import PositionInfo as ExchangePositionInfo
+from app.config import settings
 import json
 
 
 router = APIRouter()
+
+# ===========================================================================
+# API缓存初始化
+# ===========================================================================
+if settings.API_CACHE_ENABLED:
+    from app.utils.cache import APICache
+
+    _balance_cache = APICache(
+        ttl_seconds=settings.API_CACHE_TTL_SECONDS,
+        name="BalanceCache"
+    )
+    _positions_cache = APICache(
+        ttl_seconds=settings.API_CACHE_TTL_SECONDS,
+        name="PositionsCache"
+    )
+    logger.info(f"API缓存已启用，TTL={settings.API_CACHE_TTL_SECONDS}秒")
+else:
+    _balance_cache = None
+    _positions_cache = None
+    logger.warning("API缓存已禁用")
 
 
 def format_position_data(pos: ExchangePositionInfo) -> dict:
@@ -436,9 +457,10 @@ async def get_positions(
 async def get_balance(
     trader_id: Optional[str] = None,
     current_user: UserDep = None,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    force_refresh: bool = Query(False, description="强制刷新缓存")
 ):
-    """获取当前用户的交易员余额信息。"""
+    """获取当前用户的交易员余额信息（支持缓存）。"""
     try:
         # 如果提供了trader_id，从数据库获取交易员的交易所配置
         if trader_id:
@@ -472,8 +494,21 @@ async def get_balance(
                 pool = get_connection_pool()
                 exchange = await pool.get_or_create(trader_id, trader.exchange.type, config)
 
-                balance_info = await exchange.get_balance()
-                pool.update_last_used(trader_id)
+                # 定义获取余额的函数
+                async def fetch_balance():
+                    balance_info = await exchange.get_balance()
+                    pool.update_last_used(trader_id)
+                    return balance_info
+
+                # 使用缓存或直接获取
+                if _balance_cache:
+                    balance_info = await _balance_cache.get_or_fetch(
+                        trader_id,
+                        fetch_balance,
+                        force_refresh=force_refresh
+                    )
+                else:
+                    balance_info = await fetch_balance()
 
                 # 转换为响应格式
                 balance = {
@@ -692,9 +727,10 @@ async def delete_trader(trader_id: str):
 async def get_trader_status(
     trader_id: str,
     current_user: UserDep = None,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    force_refresh: bool = Query(False, description="强制刷新缓存")
 ):
-    """获取特定交易员的状态。"""
+    """获取特定交易员的状态（支持缓存）。"""
     try:
         # 从数据库获取交易员
         trader = await crud.get_trader(db, trader_id, current_user.id)
@@ -746,10 +782,44 @@ async def get_trader_status(
             pool = get_connection_pool()
             exchange = await pool.get_or_create(trader_id, trader.exchange.type, config)
 
-            balance_info = await exchange.get_balance()
-            positions = await exchange.get_positions()
+            # 定义获取余额和持仓的函数
+            async def fetch_balance_and_positions():
+                balance_info = await exchange.get_balance()
+                positions = await exchange.get_positions()
+                pool.update_last_used(trader_id)
+                return balance_info, positions
+
+            # 检查是否使用缓存
+            was_cached = False
+            cache_expires_at = None
+
+            # 使用缓存或直接获取
+            if _balance_cache:
+                # 先检查是否有有效缓存
+                cached_data = _balance_cache.get(trader_id)
+                was_cached = cached_data is not None
+
+                balance_info, positions = await _balance_cache.get_or_fetch(
+                    trader_id,
+                    fetch_balance_and_positions,
+                    force_refresh=force_refresh
+                )
+
+                # 计算缓存过期时间
+                if was_cached and not force_refresh:
+                    import time
+                    cache_entry = _balance_cache._cache.get(trader_id)
+                    if cache_entry:
+                        expires_timestamp = cache_entry.timestamp + _balance_cache.ttl_seconds
+                        cache_expires_at = datetime.fromtimestamp(expires_timestamp).isoformat()
+                        remaining_seconds = int(expires_timestamp - time.time())
+                        logger.info(f"返回缓存数据: {trader_id}, 剩余 {remaining_seconds} 秒")
+                else:
+                    logger.info(f"返回新数据: {trader_id}")
+            else:
+                balance_info, positions = await fetch_balance_and_positions()
+
             position_count = len(positions)
-            pool.update_last_used(trader_id)
 
             # 构造完整的系统状态（包含account_state）
             status_data = {
@@ -768,7 +838,11 @@ async def get_trader_status(
                     "unrealized_pnl": balance_info.total_unrealized_profit if hasattr(balance_info, 'total_unrealized_profit') else 0.0,
                     "position_count": position_count,
                     "timestamp": datetime.now().isoformat()
-                }
+                },
+                # 添加缓存状态信息
+                "cached": was_cached,
+                "cache_expires_at": cache_expires_at,
+                "cache_ttl_seconds": settings.API_CACHE_TTL_SECONDS if _balance_cache else None
             }
 
             return APIResponse(
@@ -815,9 +889,10 @@ async def get_trader_status(
 async def get_trader_positions(
     trader_id: str,
     current_user: UserDep = None,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    force_refresh: bool = Query(False, description="强制刷新缓存")
 ):
-    """获取当前用户特定交易员的持仓列表。"""
+    """获取当前用户特定交易员的持仓列表（支持缓存）。"""
     try:
         # 验证交易员是否属于当前用户
         trader = await crud.get_trader(db, trader_id, current_user.id)
@@ -856,25 +931,38 @@ async def get_trader_positions(
             pool = get_connection_pool()
             exchange = await pool.get_or_create(trader_id, trader.exchange.type, config)
 
-            # 查询持仓，带重试机制
-            max_retries = 2
-            positions_data = []
+            # 定义获取持仓的函数（带重试）
+            async def fetch_positions():
+                max_retries = 2
+                positions_data = []
 
-            for attempt in range(max_retries):
-                try:
-                    positions_data = await exchange.get_positions()
-                    pool.update_last_used(trader_id)
-                    break  # 成功则退出重试循环
-                except Exception as e:
-                    logger.warning(f"获取持仓失败 (尝试 {attempt + 1}/{max_retries}): {e}")
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(1)  # 等待1秒后重试
-                        # 刷新连接
-                        await pool.refresh(trader_id)
-                    else:
-                        # 最后一次尝试失败，记录日志但继续返回空列表
-                        logger.error(f"获取持仓最终失败: {e}")
-                        positions_data = []  # 确保返回空列表
+                for attempt in range(max_retries):
+                    try:
+                        positions_data = await exchange.get_positions()
+                        pool.update_last_used(trader_id)
+                        break  # 成功则退出重试循环
+                    except Exception as e:
+                        logger.warning(f"获取持仓失败 (尝试 {attempt + 1}/{max_retries}): {e}")
+                        if attempt < max_retries - 1:
+                            await asyncio.sleep(1)  # 等待1秒后重试
+                            # 刷新连接
+                            await pool.refresh(trader_id)
+                        else:
+                            # 最后一次尝试失败，记录日志但继续返回空列表
+                            logger.error(f"获取持仓最终失败: {e}")
+                            positions_data = []  # 确保返回空列表
+
+                return positions_data
+
+            # 使用缓存或直接获取
+            if _positions_cache:
+                positions_data = await _positions_cache.get_or_fetch(
+                    trader_id,
+                    fetch_positions,
+                    force_refresh=force_refresh
+                )
+            else:
+                positions_data = await fetch_positions()
 
             # 使用统一的格式化函数处理持仓数据
             positions = [format_position_data(pos) for pos in positions_data]
@@ -1184,18 +1272,22 @@ async def start_trader_by_id(
 
         logger.info("准备启动后台任务...")
         worker_manager = get_worker_manager()
-        worker_manager.set_db_factory(get_db)
+        worker_manager.set_db_factory(get_db)  # 用于后台任务保存决策
 
         await worker_manager.start_trader(
             trader_model=trader,
             ai_api_key=ai_api_key,
-            exchange_config=exchange_config
+            exchange_config=exchange_config,
+            db=db  # 传入当前数据库会话用于初始化
         )
 
-        # 4.5. 启动止损监控任务
-        exchange = ExchangeFactory.create(
-            exchange_type=trader.exchange.type,
-            config=exchange_config
+        # 4.5. 启动止损监控任务（使用连接池复用现有连接）
+        from app.exchanges.connection_pool import get_connection_pool
+        pool = get_connection_pool()
+        exchange = await pool.get_or_create(
+            trader_id,
+            trader.exchange.type,
+            exchange_config
         )
 
         scheduler = get_task_scheduler()
@@ -1336,6 +1428,13 @@ async def execute_trader_cycle(trader_id: str):
         # TODO: 实际执行交易逻辑
         # result = await trader_manager.execute_cycle(trader_id)
 
+        # 交易执行完成后，清除缓存以获取最新数据
+        if _balance_cache:
+            _balance_cache.invalidate(trader_id)
+        if _positions_cache:
+            _positions_cache.invalidate(trader_id)
+        logger.info(f"交易执行完成，已清除缓存: {trader_id}")
+
         return APIResponse(
             success=True,
             message=f"交易周期执行成功: {trader_id}",
@@ -1353,4 +1452,126 @@ async def execute_trader_cycle(trader_id: str):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"执行交易周期失败: {str(e)}"
         )
+
+
+# ===========================================================================
+# 缓存管理API
+# ===========================================================================
+
+@router.get("/cache/stats", response_model=APIResponse)
+async def get_cache_stats(current_user: UserDep = None):
+    """获取缓存统计信息（需要认证）。"""
+    try:
+        if not _balance_cache or not _positions_cache:
+            return APIResponse(
+                success=True,
+                message="缓存未启用",
+                data={"enabled": False}
+            )
+
+        stats = {
+            "enabled": True,
+            "balance_cache": _balance_cache.get_stats(),
+            "positions_cache": _positions_cache.get_stats()
+        }
+
+        return APIResponse(
+            success=True,
+            message="获取缓存统计成功",
+            data=stats
+        )
+    except Exception as e:
+        logger.error(f"获取缓存统计失败: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"获取缓存统计失败: {str(e)}"
+        )
+
+
+@router.post("/cache/invalidate/{trader_id}", response_model=APIResponse)
+async def invalidate_trader_cache(
+    trader_id: str,
+    current_user: UserDep = None
+):
+    """手动清除指定 trader 的缓存（需要认证）。
+
+    用途:
+    - 用户手动刷新时调用
+    - 交易执行后强制刷新数据
+    """
+    try:
+        if not _balance_cache or not _positions_cache:
+            return APIResponse(
+                success=True,
+                message="缓存未启用",
+                data={"enabled": False}
+            )
+
+        balance_cleared = _balance_cache.invalidate(trader_id)
+        positions_cleared = _positions_cache.invalidate(trader_id)
+
+        return APIResponse(
+            success=True,
+            message=f"缓存清除成功: balance={balance_cleared}, positions={positions_cleared}",
+            data={
+                "trader_id": trader_id,
+                "balance_cleared": balance_cleared,
+                "positions_cleared": positions_cleared
+            }
+        )
+    except Exception as e:
+        logger.error(f"清除缓存失败: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"清除缓存失败: {str(e)}"
+        )
+
+
+@router.post("/cache/invalidate-all", response_model=APIResponse)
+async def invalidate_all_cache(current_user: UserDep = None):
+    """清除所有缓存（需要认证，仅管理员）。
+
+    用途:
+    - 系统维护时清空缓存
+    - 数据一致性修复
+    """
+    try:
+        # 检查是否为管理员
+        if current_user and hasattr(current_user, 'is_admin') and current_user.is_admin:
+            pass  # 管理员可以执行
+        elif settings.ADMIN_MODE:
+            pass  # 管理员模式下可以执行
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="需要管理员权限"
+            )
+
+        if not _balance_cache or not _positions_cache:
+            return APIResponse(
+                success=True,
+                message="缓存未启用",
+                data={"enabled": False}
+            )
+
+        balance_count = _balance_cache.invalidate_all()
+        positions_count = _positions_cache.invalidate_all()
+
+        return APIResponse(
+            success=True,
+            message=f"已清除所有缓存: balance={balance_count}条, positions={positions_count}条",
+            data={
+                "balance_count": balance_count,
+                "positions_count": positions_count
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"清除所有缓存失败: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"清除所有缓存失败: {str(e)}"
+        )
+
 

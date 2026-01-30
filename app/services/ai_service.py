@@ -43,18 +43,18 @@ class AIResponse:
 
 @dataclass
 class TokenUsage:
-    """Token使用统计。"""
+    """Token使用。"""
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
 
-    @property
-    def cost_estimate_usd(self) -> float:
-        """估算成本（美元，基于DeepSeek定价）"""
-        # DeepSeek定价: $0.14/M input tokens, $0.28/M output tokens
-        input_cost = (self.prompt_tokens / 1_000_000) * 0.14
-        output_cost = (self.completion_tokens / 1_000_000) * 0.28
-        return input_cost + output_cost
+    def to_dict(self) -> Dict:
+        """转换为字典。"""
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens
+        }
 
 
 # ============================================================================
@@ -67,6 +67,7 @@ class AIService:
     统一支持多个AI模型提供商：
     - DeepSeek API (https://api.deepseek.com)
     - Qwen API (通义千问)
+    - Volcengine API (火山引擎)
     - 自定义OpenAI兼容API
     """
 
@@ -80,6 +81,7 @@ class AIService:
     API_ENDPOINTS = {
         "deepseek": "https://api.deepseek.com/v1/chat/completions",
         "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+        "volcengine": "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions",
     }
 
     def __init__(
@@ -95,8 +97,8 @@ class AIService:
         """初始化AI服务。
 
         Args:
-            provider: 提供商 ("deepseek" | "qwen" | "custom")
-            api_key: API密钥
+            provider: 提供商 ("deepseek" | "qwen" | "volcengine" | "custom")
+            api_key: API密钥（可选）
             base_url: 自定义API端点（provider="custom"时使用）
             model: 模型名称
             temperature: 温度参数（0-2）
@@ -104,7 +106,7 @@ class AIService:
             timeout: 请求超时时间（秒），None时使用settings.AI_TIMEOUT_SECONDS
         """
         self.provider = provider
-        self.api_key = api_key or self._get_default_api_key(provider)
+        self.api_key = api_key  # API密钥（通过 set_api_key 或直接提供）
         self.base_url = base_url or self._get_default_base_url(provider)
         self.model = model or self._get_default_model(provider)
         self.temperature = temperature
@@ -112,18 +114,59 @@ class AIService:
         # 如果未提供timeout，使用配置文件中的设置
         self.timeout = timeout if timeout is not None else settings.AI_TIMEOUT_SECONDS
 
-        if not self.api_key:
-            raise ValueError(f"API密钥未配置，请设置 {provider.upper()}_API_KEY")
-
         logger.info(f"AIService初始化: provider={provider}, model={self.model}, timeout={self.timeout}秒")
 
-    def _get_default_api_key(self, provider: str) -> Optional[str]:
-        """获取默认API密钥。"""
-        if provider == "deepseek":
-            return settings.DEEPSEEK_API_KEY.get_secret_value() if hasattr(settings, 'DEEPSEEK_API_KEY') else None
-        elif provider == "qwen":
-            return settings.QWEN_API_KEY.get_secret_value() if hasattr(settings, 'QWEN_API_KEY') else None
-        return None
+    async def load_api_key_from_db(self, db: "AsyncSession", user_id: str) -> None:
+        """从数据库加载API密钥。
+
+        Args:
+            db: 数据库会话
+            user_id: 用户ID
+
+        Raises:
+            ValueError: 未找到API配置
+        """
+        from app.services.crud import get_ai_api_key
+        try:
+            self.api_key = await get_ai_api_key(db, user_id, self.provider)
+            logger.info(f"从数据库加载API密钥成功: {self.provider}")
+        except ValueError as e:
+            raise ValueError(f"未找到 {self.provider} 的API配置，请先在设置页面配置。错误：{str(e)}")
+
+    async def _get_api_key(self) -> str:
+        """获取API密钥（优先使用提供的，否则从数据库获取）。
+
+        Returns:
+            API密钥字符串
+
+        Raises:
+            ValueError: 未找到API密钥配置
+        """
+        # 如果在初始化时直接提供了 api_key，直接使用
+        if self.api_key:
+            return self.api_key
+
+        # 先查缓存
+        if self.provider in self._config_cache:
+            return self._config_cache[self.provider]
+
+        # 从数据库查询
+        if not self.db or not self.user_id:
+            raise ValueError(f"API密钥未配置，且未提供数据库会话和用户ID")
+
+        from app.services.crud import get_ai_api_key
+        try:
+            api_key = await get_ai_api_key(self.db, self.user_id, self.provider)
+            # 缓存结果
+            self._config_cache[self.provider] = api_key
+            return api_key
+        except ValueError as e:
+            raise ValueError(f"未找到 {self.provider} 的API配置，请先在设置页面配置。错误：{str(e)}")
+
+    def clear_cache(self):
+        """清除配置缓存（配置更新时调用）。"""
+        self._config_cache.clear()
+        logger.debug("AIService配置缓存已清除")
 
     def _get_default_base_url(self, provider: str) -> Optional[str]:
         """获取默认API端点。"""
@@ -135,6 +178,8 @@ class AIService:
             return "deepseek-chat"
         elif provider == "qwen":
             return "qwen-plus"
+        elif provider == "volcengine":
+            return "deepseek-v3.2"
         return self.DEFAULT_MODEL
 
     @retry(
@@ -153,6 +198,9 @@ class AIService:
         Raises:
             Exception: API请求失败
         """
+        if not self.api_key:
+            raise ValueError(f"API密钥未配置，请先调用 load_api_key_from_db() 或在初始化时提供 api_key")
+
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}"
@@ -168,6 +216,8 @@ class AIService:
         logger.debug(f"发送AI请求: {self.provider}/{self.model}")
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
+            if not self.base_url:
+                raise ValueError("base_url未设置")
             response = await client.post(
                 self.base_url,
                 headers=headers,
@@ -225,10 +275,10 @@ class AIService:
             response = AIResponse(
                 content=content,
                 model=self.model,
-                usage=usage,
+                usage=usage.to_dict() if usage else None,
                 raw_response=result if return_raw else None
             )
-
+            
             logger.info(f"AI请求成功: {self.provider}/{self.model}")
             return response
 
@@ -316,17 +366,18 @@ def create_ai_service(
 
     Args:
         provider: 提供商
-        api_key: API密钥
+        api_key: API密钥（可选）
         **kwargs: 其他参数传递给AIService
 
     Returns:
         AIService: AI服务实例
 
     Examples:
-        >>> # 使用DeepSeek
+        >>> # 使用DeepSeek（稍后加载API密钥）
         >>> service = create_ai_service(provider="deepseek")
+        >>> await service.load_api_key_from_db(db, user_id)
 
-        >>> # 使用Qwen
+        >>> # 使用Qwen（直接提供API密钥）
         >>> service = create_ai_service(
         ...     provider="qwen",
         ...     api_key="your_qwen_api_key"

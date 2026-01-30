@@ -38,7 +38,7 @@ class TraderManager:
         altcoin_leverage: int = 10,
         max_positions: Optional[int] = None,
         cycle_interval_seconds: int = 180,
-        ai_provider: str = "deepseek",
+        ai_provider: Optional[str] = None,
         ai_api_key: Optional[str] = None,
         custom_strategy: Optional[str] = None
     ) -> Trader:
@@ -52,7 +52,7 @@ class TraderManager:
             altcoin_leverage: 山寨币杠杆上限
             max_positions: 最大持仓数
             cycle_interval_seconds: 交易周期间隔(秒)
-            ai_provider: AI提供商
+            ai_provider: AI提供商（默认从settings读取）
             ai_api_key: AI API密钥
             custom_strategy: 自定义策略
 
@@ -64,6 +64,10 @@ class TraderManager:
         """
         if trader_id in self.traders:
             raise ValueError(f"交易器ID已存在: {trader_id}")
+
+        # 如果未指定ai_provider，使用默认配置（现在从数据库读取）
+        if ai_provider is None:
+            ai_provider = "deepseek"  # 默认使用 deepseek
 
         # 创建配置
         config = TraderConfig(

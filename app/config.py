@@ -84,26 +84,14 @@ class Settings(BaseSettings):
     # =========================================================================
     # AI服务配置
     # =========================================================================
-    # OpenAI (兼容DeepSeek、Qwen等)
-    OPENAI_API_KEY: SecretStr = Field(default=SecretStr(""), description="OpenAI API密钥")
-    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
-    OPENAI_DEFAULT_MODEL: str = "gpt-4"
-    OPENAI_TEMPERATURE: float = Field(default=0.7, ge=0.0, le=2.0)
-    OPENAI_MAX_TOKENS: int = Field(default=4096, ge=1, le=128000)
+    # 注意：AI API密钥请通过前端设置页面配置
+    # 访问 http://localhost:3000/settings 进行配置
+    # 支持的提供商：DeepSeek, Qwen, OpenAI, Anthropic, Volcengine
 
-    # Anthropic (Claude)
-    ANTHROPIC_API_KEY: SecretStr = Field(default=SecretStr(""), description="Anthropic API密钥")
-    ANTHROPIC_DEFAULT_MODEL: str = "claude-3-opus-20240229"
-    ANTHROPIC_MAX_TOKENS: int = Field(default=4096, ge=1, le=200000)
-
-    # 默认AI提供商
-    DEFAULT_AI_PROVIDER: Literal["openai", "anthropic", "deepseek", "qwen"] = "openai"
-    DEFAULT_AI_MODEL: str = "gpt-4"
-
-    # AI请求配置
-    AI_TIMEOUT_SECONDS: int = Field(default=30, ge=5, le=300)
-    AI_MAX_RETRIES: int = Field(default=3, ge=0, le=10)
-    AI_RETRY_DELAY_SECONDS: float = Field(default=1.0, ge=0.1, le=10.0)
+    # AI请求配置（非敏感配置，保留在环境变量中）
+    AI_TIMEOUT_SECONDS: int = Field(default=30, ge=5, le=300, description="AI请求超时时间（秒）")
+    AI_MAX_RETRIES: int = Field(default=3, ge=0, le=10, description="AI请求最大重试次数")
+    AI_RETRY_DELAY_SECONDS: float = Field(default=1.0, ge=0.1, le=10.0, description="AI请求重试延迟（秒）")
 
     # =========================================================================
     # 交易所配置
@@ -126,8 +114,13 @@ class Settings(BaseSettings):
     ASTER_BASE_URL: str = "https://aster.woo.network"
 
     # 交易所通用配置
-    EXCHANGE_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=60)
+    EXCHANGE_TIMEOUT_SECONDS: int = Field(default=15, ge=1, le=60)  # 优化：30秒→15秒，快速失败
     EXCHANGE_RATE_LIMIT: int = Field(default=1200, ge=1, le=10000)  # 每分钟请求数
+
+    # 网络代理配置
+    HTTP_PROXY: str = Field(default="", description="HTTP代理（留空禁用）")
+    HTTPS_PROXY: str = Field(default="", description="HTTPS代理（留空禁用）")
+    NO_PROXY: str = Field(default="localhost,127.0.0.1", description="不使用代理的域名")
 
     # =========================================================================
     # 交易配置
@@ -245,6 +238,18 @@ class Settings(BaseSettings):
     ASYNC_TASK_TIMEOUT: int = Field(default=300, ge=30, le=3600)  # 5分钟
     MAX_CONCURRENT_TASKS: int = Field(default=10, ge=1, le=100)
 
+    # API缓存配置
+    API_CACHE_TTL_SECONDS: int = Field(
+        default=30,
+        ge=5,
+        le=300,
+        description="API缓存TTL（秒）"
+    )
+    API_CACHE_ENABLED: bool = Field(
+        default=True,
+        description="是否启用API缓存"
+    )
+
     # =========================================================================
     # 功能开关
     # =========================================================================
@@ -360,21 +365,6 @@ class Settings(BaseSettings):
     def is_testing(self) -> bool:
         """是否为测试环境。"""
         return self.ENVIRONMENT == "testing"
-
-    def get_ai_api_key(self, provider: str) -> str | None:
-        """获取AI服务的API密钥。
-
-        Args:
-            provider: AI提供商（openai, anthropic, deepseek, qwen）
-
-        Returns:
-            str | None: API密钥或None
-        """
-        if provider == "openai":
-            return self.OPENAI_API_KEY.get_secret_value()
-        elif provider == "anthropic":
-            return self.ANTHROPIC_API_KEY.get_secret_value()
-        return None
 
     def get_exchange_credentials(self, exchange: str) -> tuple[str, str] | None:
         """获取交易所凭证。
