@@ -142,10 +142,6 @@ class Settings(BaseSettings):
     # 仓位比例配置
     MIN_POSITION_EQUITY_RATIO: float = Field(default=0.3, ge=0.1, le=0.5)  # 最小仓位30%
     MAX_POSITION_EQUITY_RATIO: float = Field(default=1.0, ge=0.5, le=2.0)  # 最大仓位100%
-    MIN_ALT_POSITION_RATIO: float = Field(default=0.8, ge=0.5, le=1.5)  # 山寨最小80%
-    MAX_ALT_POSITION_RATIO: float = Field(default=1.5, ge=1.0, le=3.0)  # 山寨最大150%
-    MIN_BTC_ETH_POSITION_RATIO: float = Field(default=2.0, ge=1.0, le=3.0)  # BTC最小200%
-    MAX_BTC_ETH_POSITION_RATIO: float = Field(default=5.0, ge=3.0, le=10.0)  # BTC最大500%
     MARGIN_USAGE_LIMIT: float = Field(default=0.9, ge=0.5, le=0.95)  # 保证金使用率90%
 
     # 流动性过滤

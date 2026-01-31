@@ -142,10 +142,7 @@ class DecisionEngine:
 
         # 计算仓位范围
         min_pos = account_equity * settings.MIN_POSITION_EQUITY_RATIO
-        alt_min = account_equity * settings.MIN_ALT_POSITION_RATIO
-        alt_max = account_equity * settings.MAX_ALT_POSITION_RATIO
-        btc_min = account_equity * settings.MIN_BTC_ETH_POSITION_RATIO
-        btc_max = account_equity * settings.MAX_BTC_ETH_POSITION_RATIO
+        max_position = account_equity * settings.MAX_POSITION_EQUITY_RATIO
         margin_limit = int(settings.MARGIN_USAGE_LIMIT * 100)
 
         # 缓存键（包含性能指标）
@@ -336,9 +333,10 @@ class DecisionEngine:
 
 1. **风险回报比**: 必须 ≥ 1:{1/min_risk_reward_ratio:.0f}
 2. **最多持仓**: {max_positions}个币种
-3. **仓位范围**: {min_pos:.0f}-{alt_max:.0f} U ({altcoin_leverage}x杠杆)
-4. **保证金**: 总使用率 ≤ {margin_limit}%
-5. **开仓信心度**: 必须 ≥ 75
+3. **仓位范围**: {min_pos:.0f}-{max_position:.0f} U (净值的{int(settings.MIN_POSITION_EQUITY_RATIO*100)}%-{int(settings.MAX_POSITION_EQUITY_RATIO*100)}%)
+4. **杠杆限制**: BTC/ETH ≤ {btc_eth_leverage}x, 山寨币 ≤ {altcoin_leverage}x
+5. **保证金**: 总使用率 ≤ {margin_limit}%
+6. **开仓信心度**: 必须 ≥ 75
 
 # 📤 输出格式
 
@@ -381,8 +379,8 @@ class DecisionEngine:
 - 观望只需: symbol, action, reasoning
 
 **强制要求**:
-- position_size_usd: 净值的30%-120%
-- risk_usd: ≤净值的10%
+- position_size_usd: 净值的{int(settings.MIN_POSITION_EQUITY_RATIO*100)}%-{int(settings.MAX_POSITION_EQUITY_RATIO*100)}%
+- risk_usd: ≤净值的{int(settings.MAX_RISK_PER_TRADE_PCT*100)}%
 - **信心度<75 → 用wait而不是open**
 
 ---
