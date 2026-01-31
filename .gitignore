@@ -35,6 +35,9 @@ env.bak/
 venv.bak/
 .venv/
 
+# PDM (Python Development Master)
+.pdm-python
+
 # ================================
 # IDE
 # ================================
