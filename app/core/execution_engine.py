@@ -169,23 +169,59 @@ class LiveExecutor(BaseExecutor):
     def _calculate_initial_stop_loss(
         self,
         entry_price: float,
-        position_side: str
+        position_side: str,
+        leverage: float
     ) -> float:
-        """计算初始止损价格（-5%）。
+        """计算初始止损价格（杠杆后-5%）。
+
+        注意：5%是杠杆后的盈亏百分比，实际价格变动需要除以杠杆。
+        例如：10倍杠杆的5%盈亏 = 实际价格变动0.5%。
 
         Args:
             entry_price: 开仓成交价
             position_side: 持仓方向 ("long" 或 "short")
+            leverage: 杠杆倍数
 
         Returns:
             止损价格
         """
-        STOP_LOSS_PERCENTAGE = 0.05  # 后续可配置
+        STOP_LOSS_PNL_PCT = 0.05  # 杠杆后盈亏百分比（后续可配置）
+
+        # 实际价格变动百分比 = 杠杆后盈亏 / 杠杆
+        actual_price_change_pct = STOP_LOSS_PNL_PCT / leverage
 
         if position_side.lower() == "long":
-            return entry_price * (1 - STOP_LOSS_PERCENTAGE)
+            return entry_price * (1 - actual_price_change_pct)
         else:  # short
-            return entry_price * (1 + STOP_LOSS_PERCENTAGE)
+            return entry_price * (1 + actual_price_change_pct)
+
+    def _calculate_take_profit(
+        self,
+        entry_price: float,
+        position_side: str,
+        leverage: float
+    ) -> float:
+        """计算止盈价格（杠杆后+5%）。
+
+        注意：5%是杠杆后的盈亏百分比，实际价格变动需要除以杠杆。
+
+        Args:
+            entry_price: 开仓成交价
+            position_side: 持仓方向 ("long" 或 "short")
+            leverage: 杠杆倍数
+
+        Returns:
+            止盈价格
+        """
+        TAKE_PROFIT_PNL_PCT = 0.05  # 杠杆后盈亏百分比（后续可配置）
+
+        # 实际价格变动百分比 = 杠杆后盈亏 / 杠杆
+        actual_price_change_pct = TAKE_PROFIT_PNL_PCT / leverage
+
+        if position_side.lower() == "long":
+            return entry_price * (1 + actual_price_change_pct)
+        else:  # short
+            return entry_price * (1 - actual_price_change_pct)
 
     async def open_long(
         self,
@@ -218,26 +254,29 @@ class LiveExecutor(BaseExecutor):
                     execution_time=datetime.now()
                 )
 
-            # 2. 设置初始止损（-5%）
+            # 2. 设置初始止损（杠杆后-5%）和50%止盈单（杠杆后+5%）
             sl_order_id = None
+            tp_order_id = None
             if order_result.price:
                 try:
+                    # 2.1 设置初始止损（覆盖全部仓位）
                     stop_loss_price = self._calculate_initial_stop_loss(
                         entry_price=order_result.price,
-                        position_side="long"
+                        position_side="long",
+                        leverage=leverage
                     )
 
                     sl_set = await self.exchange.set_stop_loss(
                         symbol=symbol,
                         price=stop_loss_price,
-                        quantity=quantity
+                        quantity=0  # 0表示自动适配整个持仓
                     )
 
                     if sl_set:
                         logger.info(
                             f"✅ 初始止损设置成功: {symbol} "
                             f"开仓@{order_result.price:.4f} → "
-                            f"止损@{stop_loss_price:.4f} (-5%)"
+                            f"止损@{stop_loss_price:.4f} (-5%/{leverage}x杠杆)"
                         )
                     else:
                         logger.warning(
@@ -247,19 +286,33 @@ class LiveExecutor(BaseExecutor):
                 except Exception as e:
                     logger.warning(f"⚠️ 设置初始止损失败: {e}，开仓流程继续")
 
-            # 3. 设置止盈（注意：不再由AI决策，由定时止损系统管理）
-            tp_order_id = None
-            if take_profit and order_result.price:
                 try:
+                    # 2.2 设置50%止盈单
+                    take_profit_price = self._calculate_take_profit(
+                        entry_price=order_result.price,
+                        position_side="long",
+                        leverage=leverage
+                    )
+
                     tp_set = await self.exchange.set_take_profit(
                         symbol=symbol,
-                        price=take_profit,
-                        quantity=quantity
+                        price=take_profit_price,
+                        quantity=quantity * 0.5  # 50%仓位
                     )
+
                     if tp_set:
-                        logger.info(f"止盈设置成功: {symbol} @{take_profit}")
+                        logger.info(
+                            f"✅ 50%%止盈单设置成功: {symbol} "
+                            f"开仓@{order_result.price:.4f} → "
+                            f"止盈@{take_profit_price:.4f} (+5%/{leverage}x杠杆, "
+                            f"平仓{quantity * 0.5:.4f}个)"
+                        )
+                    else:
+                        logger.warning(
+                            f"⚠️ 50%%止盈单设置失败: {symbol} "
+                        )
                 except Exception as e:
-                    logger.warning(f"设置止盈失败: {e}")
+                    logger.warning(f"⚠️ 设置止盈失败: {e}，开仓流程继续")
 
             logger.info(f"[真实交易] 开多仓成功: {symbol} 价格=${order_result.price}")
 
@@ -351,26 +404,29 @@ class LiveExecutor(BaseExecutor):
                     execution_time=datetime.now()
                 )
 
-            # 2. 设置初始止损（-5%）
+            # 2. 设置初始止损（杠杆后-5%）和50%止盈单（杠杆后+5%）
             sl_order_id = None
+            tp_order_id = None
             if order_result.price:
                 try:
+                    # 2.1 设置初始止损（覆盖全部仓位）
                     stop_loss_price = self._calculate_initial_stop_loss(
                         entry_price=order_result.price,
-                        position_side="short"
+                        position_side="short",
+                        leverage=leverage
                     )
 
                     sl_set = await self.exchange.set_stop_loss(
                         symbol=symbol,
                         price=stop_loss_price,
-                        quantity=quantity
+                        quantity=0  # 0表示自动适配整个持仓
                     )
 
                     if sl_set:
                         logger.info(
                             f"✅ 初始止损设置成功: {symbol} "
                             f"开仓@{order_result.price:.4f} → "
-                            f"止损@{stop_loss_price:.4f} (-5%)"
+                            f"止损@{stop_loss_price:.4f} (-5%/{leverage}x杠杆)"
                         )
                     else:
                         logger.warning(
@@ -380,19 +436,33 @@ class LiveExecutor(BaseExecutor):
                 except Exception as e:
                     logger.warning(f"⚠️ 设置初始止损失败: {e}，开仓流程继续")
 
-            # 3. 设置止盈（注意：不再由AI决策，由定时止损系统管理）
-            tp_order_id = None
-            if take_profit and order_result.price:
                 try:
+                    # 2.2 设置50%止盈单
+                    take_profit_price = self._calculate_take_profit(
+                        entry_price=order_result.price,
+                        position_side="short",
+                        leverage=leverage
+                    )
+
                     tp_set = await self.exchange.set_take_profit(
                         symbol=symbol,
-                        price=take_profit,
-                        quantity=quantity
+                        price=take_profit_price,
+                        quantity=quantity * 0.5  # 50%仓位
                     )
+
                     if tp_set:
-                        logger.info(f"止盈设置成功: {symbol} @{take_profit}")
+                        logger.info(
+                            f"✅ 50%%止盈单设置成功: {symbol} "
+                            f"开仓@{order_result.price:.4f} → "
+                            f"止盈@{take_profit_price:.4f} (+5%/{leverage}x杠杆, "
+                            f"平仓{quantity * 0.5:.4f}个)"
+                        )
+                    else:
+                        logger.warning(
+                            f"⚠️ 50%%止盈单设置失败: {symbol} "
+                        )
                 except Exception as e:
-                    logger.warning(f"设置止盈失败: {e}")
+                    logger.warning(f"⚠️ 设置止盈失败: {e}，开仓流程继续")
 
             logger.info(f"[真实交易] 开空仓成功: {symbol} 价格=${order_result.price}")
 

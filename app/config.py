@@ -151,9 +151,22 @@ class Settings(BaseSettings):
     # 交易间隔
     TRADING_INTERVAL_MINUTES: int = Field(default=5, ge=1, le=60)
 
-    # 止损止盈
+    # 止损止盈（旧配置，保留向后兼容）
     DEFAULT_STOP_LOSS_PCT: float = Field(default=0.02, ge=0.005, le=0.1)  # 2%
     DEFAULT_TAKE_PROFIT_PCT: float = Field(default=0.06, ge=0.01, le=0.5)  # 6%
+
+    # 动态追踪止损配置（新系统）
+    # 注意：以下百分比均为杠杆后的盈亏百分比，实际价格变动需要除以杠杆
+    TAKE_PROFIT_PNL_PCT: float = Field(default=0.05, ge=0.01, le=0.2)  # 止盈触发百分比（杠杆后，如5%）
+    TAKE_PROFIT_POSITION_RATIO: float = Field(default=0.5, ge=0.1, le=0.9)  # 止盈平仓比例（如50%）
+
+    INITIAL_STOP_LOSS_PNL_PCT: float = Field(default=0.05, ge=0.01, le=0.1)  # 初始止损百分比（杠杆后，如-5%）
+
+    TRAILING_STOP_START_PNL: float = Field(default=0.03, ge=0.01, le=0.1)  # 动态止损启动百分比（杠杆后，如3%）
+    TRAILING_STOP_DISTANCE_PCT: float = Field(default=0.03, ge=0.01, le=0.1)  # 动态止损距离（杠杆后，如3%）
+    TRAILING_STOP_MIN_UPDATE_PCT: float = Field(default=0.001, ge=0.0001, le=0.01)  # 最小更新幅度（如0.1%）
+
+    STOP_LOSS_CHECK_INTERVAL: int = Field(default=120, ge=30, le=600)  # 止损监控周期（秒，如120秒=2分钟）
 
     # =========================================================================
     # 市场数据配置

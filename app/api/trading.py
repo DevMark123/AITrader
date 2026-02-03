@@ -121,18 +121,18 @@ def format_position_data(pos: ExchangePositionInfo) -> dict:
         "update_time": open_time,  # 使用开仓时间作为更新时间
     }
 
-    logger.info(
-        f"持仓数据格式化: {pos.symbol} {pos.side} | "
-        f"入场价={pos.entry_price:.2f} | "
-        f"标记价={pos.mark_price:.2f} | "
-        f"数量={pos.position_amt:.4f} | "
-        f"杠杆={pos.leverage}x | "
-        f"保证金={margin_used:.2f} | "
-        f"盈亏额={unrealized_pnl:.4f} | "
-        f"盈亏%={unrealized_pnl_pct:.2f}% | "
-        f"止盈止损={tpsl_str} | "
-        f"持仓时长={holding_duration_minutes}分钟"
-    )
+    # logger.info(
+    #     f"持仓数据格式化: {pos.symbol} {pos.side} | "
+    #     f"入场价={pos.entry_price:.2f} | "
+    #     f"标记价={pos.mark_price:.2f} | "
+    #     f"数量={pos.position_amt:.4f} | "
+    #     f"杠杆={pos.leverage}x | "
+    #     f"保证金={margin_used:.2f} | "
+    #     f"盈亏额={unrealized_pnl:.4f} | "
+    #     f"盈亏%={unrealized_pnl_pct:.2f}% | "
+    #     f"止盈止损={tpsl_str} | "
+    #     f"持仓时长={holding_duration_minutes}分钟"
+    # )
 
     return result
 

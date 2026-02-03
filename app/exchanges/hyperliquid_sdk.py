@@ -1684,11 +1684,12 @@ class HyperliquidSDK(BaseExchange):
             is_buy = not is_long
 
             # 构建止盈订单
-            # ⚠️ 关键发现：尝试使用0作为sz值,表示"整个持仓"
+            # ⚠️ 使用实际数量，如果quantity为None或0则自动适配整个持仓
+            order_sz = rounded_quantity if quantity and quantity > 0 else 0
             tp_order = {
                 "coin": coin,
                 "is_buy": is_buy,
-                "sz": 0,  # ⚠️ 使用0表示"整个持仓"(根据官方文档,positionTpsl默认平掉整个持仓)
+                "sz": order_sz,  # 指定数量或0表示整个持仓
                 "limit_px": rounded_price,  # ⚠️ Price 和 TriggerPx 使用相同值
                 "order_type": {
                     "trigger": {

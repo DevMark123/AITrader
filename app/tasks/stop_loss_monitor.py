@@ -1,9 +1,100 @@
-"""定时止损监控系统 - 每5分钟为所有持仓更新分级止损。"""
+"""定时止损监控系统 - 每2分钟为所有持仓更新动态追踪止损。"""
 
 from typing import Optional
 from datetime import datetime
 
 from app.utils.logger import logger
+
+
+def _safe_format(value, default="N/A", format_str=".2f"):
+    """安全格式化值，避免None导致的格式化异常。"""
+    if value is None:
+        return default
+    try:
+        return f"{value:{format_str}}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def calculate_trailing_stop_loss(
+    entry_price: float,
+    current_price: float,
+    current_stop_loss: float,
+    leverage: float,
+    position_side: str
+) -> Optional[float]:
+    """
+    计算动态追踪止损价格。
+
+    核心逻辑：
+    1. 只有盈利达到入场价+3%（杠杆后）才启动追踪
+    2. 止损 = 当前价格 - 3%（杠杆后）
+    3. 多仓止损只能上移，空仓止损只能下移（保护利润方向）
+    4. 最小更新幅度0.1%避免频繁API调用
+
+    Args:
+        entry_price: 入场价格
+        current_price: 当前标记价格
+        current_stop_loss: 当前止损价格
+        leverage: 杠杆倍数
+        position_side: 持仓方向 ("long" 或 "short")
+
+    Returns:
+        新止损价（如果需要更新）或 None（保持不变）
+    """
+    # 输入验证
+    logger.info(f"🔍 追踪止损输入: entry={entry_price}, current={current_price}, stop_loss={current_stop_loss}, leverage={leverage}, side={position_side}")
+
+    if not entry_price or not current_price or not current_stop_loss:
+        logger.info(f"🔍 追踪止损失败: 输入验证失败 - entry={entry_price}, current={current_price}, stop_loss={current_stop_loss}")
+        return None
+    if not leverage or leverage <= 0:
+        logger.info(f"🔍 追踪止损失败: 杠杆无效 - leverage={leverage}")
+        return None
+
+    # 1. 计算当前杠杆后盈利百分比
+    if position_side == "long":
+        price_change_pct = (current_price - entry_price) / entry_price
+    else:  # short
+        price_change_pct = (entry_price - current_price) / entry_price
+
+    current_pnl_pct = price_change_pct * leverage
+    logger.info(f"🔍 追踪止损计算: price_change_pct={price_change_pct:.6f}, leverage={leverage}, current_pnl_pct={current_pnl_pct:.6f} ({current_pnl_pct*100:.2f}%)")
+
+    # 2. 未达到+3%启动条件（注意：current_pnl_pct 是小数形式，如 0.03 = 3%）
+    if current_pnl_pct < 0.03:
+        logger.info(f"🔍 追踪止损失败: 未达到启动条件 - 盈利{current_pnl_pct*100:.2f}% < 3.0%")
+        return None
+
+    # 3. 计算潜在新止损（当前价格 - 3%/杠杆）
+    trailing_distance = 0.03 / leverage  # 3%除以杠杆
+
+    if position_side == "long":
+        new_stop_loss = current_price * (1 - trailing_distance)
+    else:  # short
+        new_stop_loss = current_price * (1 + trailing_distance)
+
+    logger.info(f"🔍 追踪止损计算: 当前止损={current_stop_loss:.2f}, 新止损={new_stop_loss:.2f}, 方向={position_side}")
+
+    # 4. 追踪止损只能向有利于保护利润的方向移动
+    if position_side == "long":
+        # 多仓：止损只能向上移动（价格上涨，止损上移保护利润）
+        if new_stop_loss <= current_stop_loss:
+            logger.info(f"🔍 追踪止损失败: 多仓止损不能后退 - {new_stop_loss:.2f} <= {current_stop_loss:.2f}")
+            return None
+    else:  # short
+        # 空仓：止损只能向下移动（价格下跌，止损下移保护利润）
+        if new_stop_loss >= current_stop_loss:
+            logger.info(f"🔍 追踪止损失败: 空仓止损不能后退 - {new_stop_loss:.2f} >= {current_stop_loss:.2f}")
+            return None
+
+    # 5. 最小更新幅度检查（0.1%）
+    if current_stop_loss > 0:
+        change_pct = abs(new_stop_loss - current_stop_loss) / current_stop_loss
+        if change_pct < 0.001:  # 0.1%
+            return None
+
+    return new_stop_loss
 
 
 class StopLossMonitor:
@@ -23,15 +114,13 @@ class StopLossMonitor:
         logger.info(f"止损监控器初始化: trader_id={trader_id}")
 
     async def update_all_stop_losses(self) -> dict:
-        """为所有持仓更新分级止损。
+        """为所有持仓更新动态追踪止损。
 
-        分级止损逻辑：
-        - 盈利 < 5% → 止损设在 -5%（最大允许亏损5%）
-        - 盈利 5-10% → 止损设在 5%（保护5%利润）
-        - 盈利 10-15% → 止损设在 10%（保护10%利润）
-        - 盈利 15-20% → 止损设在 15%（保护15%利润）
-        - 盈利 20-25% → 止损设在 20%（保护20%利润）
-        - 盈利 > 25% → 每10%一级，无上限（25%, 35%, 45%, ...）
+        动态追踪止损逻辑：
+        - 盈利 < 3% → 保持初始止损 -5%（不启动追踪）
+        - 盈利 ≥ 3% → 启动追踪止损，止损 = 当前价格 - 3%（杠杆后）
+        - 多仓止损只能上移，空仓止损只能下移（保护利润方向）
+        - 最小更新幅度0.1%避免频繁API调用
 
         Returns:
             更新结果统计:
@@ -43,7 +132,7 @@ class StopLossMonitor:
                 "details": list  # 详细信息
             }
         """
-        logger.info(f"[{self.trader_id}] 开始更新所有持仓的分级止损")
+        logger.info(f"[{self.trader_id}] 开始更新所有持仓的动态追踪止损")
 
         # 获取所有持仓
         positions = await self.exchange.get_positions()
@@ -66,6 +155,29 @@ class StopLossMonitor:
 
         for pos in positions:
             try:
+                # 检查必要的价格数据和持仓信息
+                if not pos.entry_price or not pos.mark_price or pos.entry_price <= 0:
+                    logger.warning(f"[{self.trader_id}] ⚠️ {pos.symbol} 价格数据异常，跳过: "
+                                   f"entry_price={pos.entry_price}, mark_price={pos.mark_price}")
+                    skipped += 1
+                    details.append({
+                        "symbol": pos.symbol,
+                        "status": "skipped",
+                        "reason": "价格数据异常"
+                    })
+                    continue
+
+                if not pos.side or not pos.leverage or pos.leverage <= 0:
+                    logger.warning(f"[{self.trader_id}] ⚠️ {pos.symbol} 持仓信息异常，跳过: "
+                                   f"side={pos.side}, leverage={pos.leverage}")
+                    skipped += 1
+                    details.append({
+                        "symbol": pos.symbol,
+                        "status": "skipped",
+                        "reason": "持仓信息异常"
+                    })
+                    continue
+
                 # 计算当前盈亏（用于日志）
                 price_change_pct = 0
                 if pos.entry_price > 0:
@@ -76,68 +188,54 @@ class StopLossMonitor:
 
                 current_pnl_pct = price_change_pct * pos.leverage
 
-                # 计算分级止损级别
-                if current_pnl_pct < 5.0:
-                    stop_loss_level = -5.0
-                elif current_pnl_pct <= 25.0:
-                    # 5%-25%（含）：每5%一级，向下取整
-                    stop_loss_level = int(current_pnl_pct / 5.0) * 5.0
-                    if stop_loss_level > 20.0:
-                        stop_loss_level = 20.0
-                else:
-                    # >25%：无上限，每10%一级
-                    stop_loss_level = 25.0 + int((current_pnl_pct - 25.0) / 10.0) * 10.0
+                # 获取当前止损价格
+                current_sl_price = pos.stop_loss_price
+                if not current_sl_price or current_sl_price <= 0:
+                    # 没有止损价格或止损价格为0，跳过
+                    logger.warning(f"[{self.trader_id}] ⚠️ {pos.symbol} 无效止损价格，跳过: {current_sl_price}")
+                    skipped += 1
+                    details.append({
+                        "symbol": pos.symbol,
+                        "status": "skipped",
+                        "reason": "无效止损价格"
+                    })
+                    continue
+
+                # 计算新的追踪止损价格
+                new_sl_price = calculate_trailing_stop_loss(
+                    entry_price=pos.entry_price,
+                    current_price=pos.mark_price,
+                    current_stop_loss=current_sl_price,
+                    leverage=pos.leverage,
+                    position_side=pos.side
+                )
 
                 logger.info(f"[{self.trader_id}] {pos.symbol}: "
                            f"方向={pos.side}, 杠杆={pos.leverage}x, "
-                           f"入场=${pos.entry_price:.2f}, 标记=${pos.mark_price:.2f}, "
-                           f"当前盈亏={current_pnl_pct:+.2f}%, 止损级别={stop_loss_level:+.2f}%")
+                           f"入场={_safe_format(pos.entry_price)}, "
+                           f"标记={_safe_format(pos.mark_price)}, "
+                           f"当前盈亏={_safe_format(current_pnl_pct, format_str='+.2f')}%, "
+                           f"当前止损={_safe_format(current_sl_price)}, "
+                           f"新止损={_safe_format(new_sl_price)}")
 
-                # ==================== 新增优化：比较止损价格 ====================
+                # 如果不需要更新，跳过
+                if new_sl_price is None:
+                    skipped += 1
+                    details.append({
+                        "symbol": pos.symbol,
+                        "status": "skipped",
+                        "reason": "追踪止损未启动或无需更新",
+                        "current_pnl_pct": round(current_pnl_pct, 2),
+                        "current_sl_price": round(current_sl_price, 2)
+                    })
+                    logger.info(f"[{self.trader_id}] ⏭️ {pos.symbol} 追踪止损未启动或无需更新")
+                    continue
 
-                # 计算目标止损价格（使用交易所的计算方法）
-                target_sl_price = self.exchange.calculate_tiered_stop_loss(
-                    entry_price=pos.entry_price,
-                    mark_price=pos.mark_price,
-                    position_side=pos.side,
-                    leverage=pos.leverage
-                )
-
-                # 获取当前止损价格
-                current_sl_price = pos.stop_loss_price
-
-                # 比较当前止损价格与目标止损价格
-                # 使用百分比容差（0.01%）自动适应不同价格区间
-                PERCENTAGE_TOLERANCE = 0.0001  # 0.01%
-
-                if current_sl_price is not None:
-                    price_diff_pct = abs(current_sl_price - target_sl_price) / target_sl_price
-                    if price_diff_pct < PERCENTAGE_TOLERANCE:
-                        # 止损价格相同，跳过设置
-                        skipped += 1
-                        details.append({
-                            "symbol": pos.symbol,
-                            "status": "skipped",
-                            "reason": "止损价格未变化",
-                            "current_pnl_pct": round(current_pnl_pct, 2),
-                            "stop_loss_level": round(stop_loss_level, 2),
-                            "current_sl_price": round(current_sl_price, 2),
-                            "target_sl_price": round(target_sl_price, 2),
-                            "price_diff_pct": round(price_diff_pct * 100, 4)
-                        })
-                        logger.info(f"[{self.trader_id}] ⏭️ {pos.symbol} 止损价格未变化 "
-                                   f"(${current_sl_price:.2f} ≈ ${target_sl_price:.2f}, "
-                                   f"差异={price_diff_pct*100:.4f}%)，跳过设置")
-                        continue
-
-                # ==================== 优化结束 ====================
-
-                # 设置分级止损
+                # 设置新的止损价格
                 success = await self.exchange.set_stop_loss(
                     symbol=pos.symbol + "USDT",
-                    price=None,  # 自动计算
-                    auto_calculate=True,
-                    use_tiered=True  # 使用分级止损逻辑
+                    price=new_sl_price,
+                    quantity=0  # 自动适配剩余仓位
                 )
 
                 if success:
@@ -146,21 +244,22 @@ class StopLossMonitor:
                         "symbol": pos.symbol,
                         "status": "success",
                         "current_pnl_pct": round(current_pnl_pct, 2),
-                        "stop_loss_level": round(stop_loss_level, 2),
-                        "sl_price": round(target_sl_price, 2)  # 添加实际设置的价格
+                        "old_sl_price": round(current_sl_price, 2),
+                        "new_sl_price": round(new_sl_price, 2)
                     })
-                    logger.info(f"[{self.trader_id}] ✅ {pos.symbol} 止损更新成功 (${target_sl_price:.2f})")
+                    logger.info(f"[{self.trader_id}] ✅ {pos.symbol} 追踪止损更新成功 "
+                               f"{_safe_format(current_sl_price)} → {_safe_format(new_sl_price)}")
                 else:
                     failed += 1
                     details.append({
                         "symbol": pos.symbol,
                         "status": "failed",
                         "current_pnl_pct": round(current_pnl_pct, 2),
-                        "stop_loss_level": round(stop_loss_level, 2),
-                        "target_sl_price": round(target_sl_price, 2),
+                        "current_sl_price": round(current_sl_price, 2),
+                        "target_sl_price": round(new_sl_price, 2),
                         "error": "设置止损失败"
                     })
-                    logger.error(f"[{self.trader_id}] ❌ {pos.symbol} 止损更新失败")
+                    logger.error(f"[{self.trader_id}] ❌ {pos.symbol} 追踪止损更新失败")
 
             except Exception as e:
                 failed += 1
@@ -169,7 +268,13 @@ class StopLossMonitor:
                     "status": "error",
                     "error": str(e)
                 })
-                logger.error(f"[{self.trader_id}] ❌ {pos.symbol} 止损更新异常: {e}")
+                # 输出详细的持仓信息用于调试
+                logger.error(f"[{self.trader_id}] ❌ {pos.symbol} 追踪止损更新异常: {e}")
+                logger.error(f"[{self.trader_id}] 持仓详情: symbol={pos.symbol}, side={pos.side}, "
+                           f"entry_price={pos.entry_price}, mark_price={pos.mark_price}, "
+                           f"leverage={pos.leverage}, stop_loss={pos.stop_loss_price}")
+                import traceback
+                logger.error(traceback.format_exc())
 
         logger.info(f"[{self.trader_id}] 止损更新完成: "
                    f"总计={total}, 成功={updated}, 失败={failed}, 跳过={skipped}")
