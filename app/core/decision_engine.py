@@ -551,7 +551,7 @@ class DecisionEngine:
             )
 
         funding_rate = data.get('funding_rate', 0)
-        lines.append(f"资金费率: {funding_rate:.4f}%\n")
+        lines.append(f"资金费率: {funding_rate * 100:+.6f}%\n")
 
         # 新增：K线数据展示
         if data.get('klines_1h'):
@@ -1057,13 +1057,13 @@ class DecisionEngine:
         elif decision.leverage > max_leverage:
             errors.append(f"杠杆超限，当前: {decision.leverage}，最大: {max_leverage}")
 
-        # 3. 验证仓位大小
+        # 3. 验证仓位大小（使用四舍五入比较，与AI提示词保持一致）
         min_position = account_equity * settings.MIN_POSITION_EQUITY_RATIO
         max_position = account_equity * settings.MAX_POSITION_EQUITY_RATIO
 
-        if decision.position_size_usd < min_position:
+        if round(decision.position_size_usd) < round(min_position):
             errors.append(f"仓位过小，当前: ${decision.position_size_usd:.0f}，最小: ${min_position:.0f}")
-        elif decision.position_size_usd > max_position:
+        elif round(decision.position_size_usd) > round(max_position):
             errors.append(f"仓位过大，当前: ${decision.position_size_usd:.0f}，最大: ${max_position:.0f}")
 
         # 4. 验证信心度范围
