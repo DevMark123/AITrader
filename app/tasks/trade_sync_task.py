@@ -116,9 +116,11 @@ async def sync_hyperliquid_trades_task(
             # 降级策略: 使用空字典(保守,可能导致未平仓周期不被处理)
             current_positions = {}
 
-        # 3. 配对交易 (修改: 传递current_positions)
+        # 3. 配对交易 (修改: 传递current_positions和start_date)
         engine = TradePairingEngine()
-        all_trades = await engine.pair_fills_into_trades(fills, current_positions)
+        # 只聚合2026年2月18日之后的数据
+        start_date = datetime(2026, 2, 18)
+        all_trades = await engine.pair_fills_into_trades(fills, current_positions, start_date)
 
         logger.info(f"配对完成: {len(all_trades)} 条完整交易")
 

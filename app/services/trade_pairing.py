@@ -156,17 +156,29 @@ class PositionCycleBuilder:
     async def build_cycles(
         self,
         fills: List[dict],
-        current_positions: Dict[str, dict]
+        current_positions: Dict[str, dict],
+        start_date: Optional[datetime] = None
     ) -> List[PositionCycle]:
         """构建持仓周期。
 
         Args:
             fills: 所有历史成交记录
             current_positions: 当前持仓状态 {symbol: position_info}
+            start_date: 开始日期,只处理此日期之后的交易
 
         Returns:
             完整的持仓周期列表(仅包含已平仓的周期)
         """
+        # 日期过滤: 只处理start_date之后的成交记录
+        if start_date:
+            filtered_fills = []
+            for fill in fills:
+                timestamp = self._convert_timestamp(fill.get('time', 0))
+                if timestamp and timestamp >= start_date:
+                    filtered_fills.append(fill)
+            self.logger.info(f"日期过滤: {len(fills)} -> {len(filtered_fills)} (从 {start_date} 开始)")
+            fills = filtered_fills
+
         # Step 1: 按币种分组
         symbol_fills = self._group_by_symbol(fills)
 
@@ -570,13 +582,15 @@ class TradePairingEngine:
     async def pair_fills_into_trades(
         self,
         fills: List[dict],
-        current_positions: Optional[Dict[str, dict]] = None
+        current_positions: Optional[Dict[str, dict]] = None,
+        start_date: Optional[datetime] = None
     ) -> List[dict]:
         """配对开仓和平仓成交记录(v2 - 时间窗口聚合算法)。
 
         Args:
             fills: 原始成交记录列表
             current_positions: 当前持仓状态 {symbol: position_info}
+            start_date: 开始日期,只处理此日期之后的交易
 
         Returns:
             完整交易列表
@@ -587,7 +601,7 @@ class TradePairingEngine:
 
         # 使用PositionCycleBuilder构建周期
         builder = PositionCycleBuilder()
-        cycles = await builder.build_cycles(fills, current_positions)
+        cycles = await builder.build_cycles(fills, current_positions, start_date)
 
         # 转换为Trade字典格式
         trades = [cycle.to_trade_dict() for cycle in cycles]
