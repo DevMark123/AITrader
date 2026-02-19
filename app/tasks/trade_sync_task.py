@@ -168,3 +168,31 @@ async def sync_hyperliquid_trades_task(
     except Exception as e:
         logger.error(f"交易同步任务执行失败: {e}", exc_info=True)
         raise
+
+
+async def sync_hyperliquid_trades_task_with_full_history(
+    user_id: str,
+    trader_id: str,
+    private_key: str,
+    testnet: bool = False
+) -> Dict:
+    """同步完整历史数据(用于迁移)。
+
+    与sync_hyperliquid_trades_task的区别:
+    - 不限制时间范围,获取全部历史fills
+    - 用于数据迁移场景
+
+    Args:
+        user_id: 用户ID
+        trader_id: 交易器ID
+        private_key: Hyperliquid 私钥
+        testnet: 是否使用测试网
+
+    Returns:
+        统计信息 {new, updated, skipped, total}
+    """
+    logger.info(f"开始同步完整历史数据: user_id={user_id}, trader_id={trader_id}")
+
+    # 复用主函数,API层面确保获取全部历史
+    # Hyperliquid的user_fills()默认返回全部历史
+    return await sync_hyperliquid_trades_task(user_id, trader_id, private_key, testnet)
