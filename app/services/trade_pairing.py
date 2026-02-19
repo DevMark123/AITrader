@@ -325,6 +325,7 @@ class TradePairingEngine:
 
     def __init__(self):
         """初始化配对引擎。"""
+        self.logger = logger
         self.pending_entries: Dict[str, List[dict]] = {}  # {symbol: [entries]}
         self.complete_trades: List[dict] = []
 
