@@ -69,6 +69,20 @@ class HyperliquidSDK(BaseExchange):
         if not private_key:
             raise ValueError("私钥未配置，需要提供 private_key")
 
+        # 处理 SecretStr 类型（pydantic settings）
+        if hasattr(private_key, 'get_secret_value'):
+            private_key = private_key.get_secret_value()
+
+        # 清理私钥格式：移除 0x 前缀和空格
+        private_key = private_key.strip()
+        if private_key.startswith('0x'):
+            private_key = private_key[2:]
+
+        # 验证私钥格式
+        if not all(c in '0123456789abcdefABCDEF' for c in private_key):
+            logger.error(f"私钥格式错误: 包含非十六进制字符。前100字符: {private_key[:100]}")
+            raise ValueError("私钥格式错误：必须是纯十六进制字符串")
+
         self.private_key = private_key
         self.testnet = config.get("testnet", False)
 
@@ -506,7 +520,7 @@ class HyperliquidSDK(BaseExchange):
             self._open_orders_cache_time = 0
 
     async def get_balance(self) -> BalanceInfo:
-        """获取账户余额。"""
+        """获取账户余额（合并现货和永续合约账户）。"""
         try:
             # 确保连接有效
             await self._ensure_connection()
@@ -514,17 +528,40 @@ class HyperliquidSDK(BaseExchange):
             # 应用请求限流
             await self._rate_limit()
 
-            # 获取用户状态（带重试机制）
-            user_state = await self._retry_on_429(self.info.user_state, self.address)
+            # 同时获取现货和永续合约账户状态
+            user_state, spot_user_state = await asyncio.gather(
+                self._retry_on_429(self.info.user_state, self.address),
+                self._retry_on_429(self.info.spot_user_state, self.address),
+                return_exceptions=True
+            )
 
-            # 解析余额信息
+            # 处理可能的异常
+            if isinstance(user_state, Exception):
+                raise ExchangeError(f"获取永续合约账户状态失败: {user_state}")
+            if isinstance(spot_user_state, Exception):
+                raise ExchangeError(f"获取现货账户状态失败: {spot_user_state}")
+
+            # 解析永续合约账户余额
             margin_summary = user_state.get("marginSummary", {})
-            account_value = float(margin_summary.get("accountValue", 0))
-            withdrawable = float(user_state.get("withdrawable", account_value))
-            total_margin_used = float(margin_summary.get("totalMarginUsed", 0))
+            futures_account_value = float(margin_summary.get("accountValue", 0))
+            futures_margin_used = float(margin_summary.get("totalMarginUsed", 0))
 
-            # 计算总的未实现盈亏:累加所有持仓的未实现盈亏
-            # 注意:不能使用 totalNtlPos,因为它是"总名义持仓"(包含本金),而不是未实现盈亏
+            # 解析现货账户余额
+            spot_balance = 0.0
+            balances = spot_user_state.get("balances", [])
+            for balance_item in balances:
+                if isinstance(balance_item, dict):
+                    coin = balance_item.get("coin", "")
+                    total = float(balance_item.get("total", "0"))
+                    # 累加所有稳定币余额（USDC, USDT, USDH, USDE等）
+                    if coin in ("USDC", "USDT", "USDH", "USDE", "USDT0"):
+                        spot_balance += total
+                        logger.debug(f"现货余额 {coin}: {total}")
+
+            # Hyperliquid 账户合并后，spot_balance 实际是合并后的总余额
+            total_wallet_balance = spot_balance
+
+            # 计算总的未实现盈亏：累加永续合约所有持仓的未实现盈亏
             asset_positions = user_state.get("assetPositions", [])
             total_unrealized = 0.0
             for asset_pos in asset_positions:
@@ -533,10 +570,19 @@ class HyperliquidSDK(BaseExchange):
                 if position.get("szi", "0") != "0":
                     total_unrealized += float(position.get("unrealizedPnl", 0))
 
+            # 可用余额 = 总余额 - 已用保证金
+            withdrawable = total_wallet_balance - futures_margin_used
+
+            logger.info(
+                f"💰 余额详情: 总余额=${total_wallet_balance:.2f}, "
+                f"已用保证金=${futures_margin_used:.2f}, "
+                f"可用余额=${withdrawable:.2f}"
+            )
+
             return BalanceInfo(
-                total_wallet_balance=account_value,
+                total_wallet_balance=total_wallet_balance,
                 withdrawable=withdrawable,
-                total_margin_used=total_margin_used,
+                total_margin_used=futures_margin_used,
                 total_unrealized_profit=total_unrealized,
             )
 
@@ -677,6 +723,46 @@ class HyperliquidSDK(BaseExchange):
             import traceback
             logger.error(traceback.format_exc())
             return []
+
+    async def get_open_positions_symbols(self) -> Dict[str, dict]:
+        """获取当前持仓的币种列表(用于交易配对)。
+
+        返回格式: {"BTC": {"szi": "0.5", "unrealizedPnl": "100"}, ...}
+
+        Returns:
+            Dict[str, dict]: {symbol: position_info}
+        """
+        try:
+            # 确保连接有效
+            await self._ensure_connection()
+
+            # 应用请求限流
+            await self._rate_limit()
+
+            # 获取用户状态
+            user_state = await self._retry_on_429(self.info.user_state, self.address)
+
+            asset_positions = user_state.get("assetPositions", [])
+
+            open_positions = {}
+            for asset_pos in asset_positions:
+                position = asset_pos.get("position", {})
+                coin = position.get("coin", "")
+                szi = position.get("szi", "0")  # 持仓数量(字符串,带符号)
+
+                # 只返回非零持仓
+                if coin and szi != "0":
+                    open_positions[coin] = {
+                        "szi": szi,
+                        "unrealizedPnl": position.get("unrealizedPnl", "0"),
+                        "leverage": position.get("leverage", {}).get("value", "1"),
+                    }
+
+            return open_positions
+
+        except Exception as e:
+            logger.error(f"获取当前持仓失败: {e}")
+            raise
 
     async def set_leverage(self, symbol: str, leverage: int) -> bool:
         """设置杠杆倍数。"""
@@ -1403,8 +1489,10 @@ class HyperliquidSDK(BaseExchange):
     async def set_stop_loss(
         self,
         symbol: str,
-        price: float = None,
+        position_side: str = None,
         quantity: float = None,
+        stop_price: float = None,
+        price: float = None,
         auto_calculate: bool = False,
         use_tiered: bool = False
     ) -> bool:
@@ -1415,8 +1503,10 @@ class HyperliquidSDK(BaseExchange):
 
         Args:
             symbol: 交易对符号（如 "BTCUSDT"）
-            price: 止损价格（如果为None且auto_calculate=True，则自动计算）
+            position_side: 持仓方向 ("LONG" 或 "SHORT")，用于符合 BaseExchange 接口
             quantity: 数量（可选，默认自动查找持仓）
+            stop_price: 止损价格（符合 BaseExchange 接口）
+            price: 止损价格（向后兼容参数，如果为None且auto_calculate=True，则自动计算）
             auto_calculate: 是否自动计算止损价
             use_tiered: 是否使用分级止损逻辑（默认False，使用当前盈亏-5%逻辑）
 
@@ -1425,6 +1515,11 @@ class HyperliquidSDK(BaseExchange):
         """
         try:
             await self._ensure_connection()
+
+            # 参数兼容性处理：stop_price 和 price 互为别名
+            if stop_price is not None:
+                price = stop_price
+            # 如果两者都为None，且启用auto_calculate，后续会自动计算
 
             # 移除后缀获取币种
             coin = symbol.replace("USDT", "").replace("-PERP", "")
@@ -1441,8 +1536,15 @@ class HyperliquidSDK(BaseExchange):
                 logger.warning(f"未找到持仓: {symbol}")
                 return False
 
-            is_long = target_position.position_amt > 0
-            quantity = abs(target_position.position_amt)
+            # 确定持仓方向：优先使用 position_side 参数，否则从持仓获取
+            if position_side is not None:
+                is_long = position_side.upper() == "LONG"
+            else:
+                is_long = target_position.position_amt > 0
+
+            # 如果未提供quantity，使用持仓数量
+            if quantity is None:
+                quantity = abs(target_position.position_amt)
 
             # 如果启用自动计算，计算止损价
             if price is None and auto_calculate:
@@ -1509,7 +1611,11 @@ class HyperliquidSDK(BaseExchange):
                        f"is_long={is_long}, 持仓方向={'多仓' if is_long else '空仓'}")
 
             # ⚠️ 关键3：多仓止损=卖出，空仓止损=买入
-            is_buy = not is_long
+            # 如果提供了 position_side 参数，使用它；否则根据持仓判断
+            if position_side is not None:
+                is_buy = position_side.upper() == "SHORT"  # 空仓平仓需要买入
+            else:
+                is_buy = not is_long  # 向后兼容：从持仓方向判断
 
             # ⚠️ 调试信息：打印订单方向
             logger.info(f"🔍 调试信息: is_buy={is_buy}, 订单方向={'买入' if is_buy else '卖出'}, "
@@ -1650,7 +1756,8 @@ class HyperliquidSDK(BaseExchange):
 
             # 获取持仓信息
             is_long = False
-            if quantity is None or quantity == 0:
+            if quantity is None:
+                # None：自动查找持仓数量
                 positions = await self.get_positions()
                 target_coin = coin
                 for pos in positions:
@@ -1661,8 +1768,18 @@ class HyperliquidSDK(BaseExchange):
                 else:
                     logger.warning(f"未找到持仓: {symbol}")
                     return False
+            elif quantity == 0:
+                # 0：全仓止盈（需要获取持仓方向，但数量保持为0）
+                positions = await self.get_positions()
+                for pos in positions:
+                    if pos.symbol == coin:
+                        is_long = pos.position_amt > 0
+                        break
+                else:
+                    logger.warning(f"无法判断持仓方向: {symbol}")
+                    return False
             else:
-                # 如果提供了数量，需要判断持仓方向
+                # 提供了具体数量，需要判断持仓方向
                 positions = await self.get_positions()
                 for pos in positions:
                     if pos.symbol == coin:
