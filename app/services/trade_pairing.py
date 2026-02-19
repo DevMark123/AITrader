@@ -146,6 +146,179 @@ class PositionCycle:
             return datetime.fromtimestamp(timestamp)
 
 
+class PositionCycleBuilder:
+    """持仓周期构建器 - 使用时间窗口聚合算法。"""
+
+    def __init__(self):
+        """初始化构建器。"""
+        self.logger = logging.getLogger(__name__)
+
+    async def build_cycles(
+        self,
+        fills: List[dict],
+        current_positions: Dict[str, dict]
+    ) -> List[PositionCycle]:
+        """构建持仓周期。
+
+        Args:
+            fills: 所有历史成交记录
+            current_positions: 当前持仓状态 {symbol: position_info}
+
+        Returns:
+            完整的持仓周期列表(仅包含已平仓的周期)
+        """
+        # Step 1: 按币种分组
+        symbol_fills = self._group_by_symbol(fills)
+
+        cycles = []
+
+        # Step 2: 对每个币种构建周期
+        for symbol, symbol_fills_list in symbol_fills.items():
+            symbol_cycles = await self._build_symbol_cycles(
+                symbol,
+                symbol_fills_list,
+                current_positions
+            )
+            cycles.extend(symbol_cycles)
+
+        self.logger.info(f"构建完成: {len(cycles)} 个完整持仓周期")
+        return cycles
+
+    def _group_by_symbol(self, fills: List[dict]) -> Dict[str, List[dict]]:
+        """按币种分组成交记录。
+
+        Args:
+            fills: 成交记录列表
+
+        Returns:
+            {symbol: fills_list}
+        """
+        grouped = {}
+        for fill in fills:
+            symbol = fill.get('coin', '')
+            if not symbol:
+                continue
+
+            if symbol not in grouped:
+                grouped[symbol] = []
+            grouped[symbol].append(fill)
+
+        return grouped
+
+    async def _build_symbol_cycles(
+        self,
+        symbol: str,
+        fills: List[dict],
+        current_positions: Dict[str, dict]
+    ) -> List[PositionCycle]:
+        """为单个币种构建持仓周期。
+
+        Args:
+            symbol: 交易对
+            fills: 该币种的所有成交记录
+            current_positions: 当前持仓状态
+
+        Returns:
+            该币种的完整持仓周期列表
+        """
+        # Step 1: 按时间排序
+        sorted_fills = sorted(fills, key=lambda x: x.get('time', 0))
+
+        cycles = []
+        current_cycle = None
+
+        # Step 2: 遍历fills构建周期
+        for fill in sorted_fills:
+            is_close = self._is_close_fill(fill)
+
+            if current_cycle is None:
+                # 开始新周期(从第一个开仓开始)
+                if not is_close:
+                    side = self._detect_side(fill)
+                    current_cycle = PositionCycle(
+                        symbol=symbol,
+                        side=side,
+                        entries=[fill],
+                        exits=[]
+                    )
+                else:
+                    # 开头孤立的平仓 - 跳过
+                    self.logger.warning(f"跳过开头孤立的平仓记录: {symbol}")
+            else:
+                # 向当前周期添加交易
+                if is_close:
+                    current_cycle.exits.append(fill)
+                else:
+                    current_cycle.entries.append(fill)
+
+                # Step 3: 判断周期是否结束
+                if symbol not in current_positions:
+                    # 币种已不在持仓中 - 周期结束
+                    try:
+                        current_cycle.calculate_aggregated_values()
+                        cycles.append(current_cycle)
+                        self.logger.debug(
+                            f"周期完成: {symbol} {current_cycle.side}, "
+                            f"数量 {current_cycle.total_quantity}, "
+                            f"盈亏 {current_cycle.pnl}"
+                        )
+                    except Exception as e:
+                        self.logger.error(f"计算聚合指标失败: {e}")
+
+                    current_cycle = None
+                # else: 币种仍在持仓中,继续累积
+
+        # Step 4: 处理未完成的周期
+        if current_cycle is not None:
+            self.logger.debug(
+                f"币种 {symbol} 仍在持仓中,跳过未平仓周期 "
+                f"(entries: {len(current_cycle.entries)}, exits: {len(current_cycle.exits)})"
+            )
+
+        return cycles
+
+    def _is_close_fill(self, fill: dict) -> bool:
+        """判断是否是平仓成交。
+
+        Args:
+            fill: 成交记录
+
+        Returns:
+            True if close fill, False if entry fill
+        """
+        # 方法1: 检查 closedPnl 字段
+        if 'closedPnl' in fill:
+            closed_pnl = float(fill['closedPnl'])
+            if closed_pnl != 0:
+                return True
+
+        # 方法2: 检查 dir 字段
+        dir_value = fill.get('dir', '')
+        if 'Close' in dir_value:
+            return True
+
+        return False
+
+    def _detect_side(self, fill: dict) -> str:
+        """检测交易方向。
+
+        Args:
+            fill: 成交记录
+
+        Returns:
+            'long' or 'short'
+        """
+        dir_value = fill.get('dir', '')
+
+        if 'Long' in dir_value:
+            return 'long'
+        elif 'Short' in dir_value:
+            return 'short'
+
+        # 降级: 使用 sz 符号判断
+        sz = float(fill.get('sz', 0))
+        return 'long' if sz > 0 else 'short'
+
 
 class TradePairingEngine:
     """交易配对引擎 - 将离散的成交记录配对为完整交易"""
