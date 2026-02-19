@@ -6,7 +6,7 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Union
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -328,11 +328,13 @@ class TradePairingEngine:
         self.pending_entries: Dict[str, List[dict]] = {}  # {symbol: [entries]}
         self.complete_trades: List[dict] = []
 
-    async def pair_fills_into_trades(
+    async def pair_fills_into_trades_v1(
         self,
         fills: List[dict]
     ) -> List[dict]:
-        """配对开仓和平仓成交记录。
+        """配对开仓和平仓成交记录(v1 - FIFO算法,已弃用)。
+
+        保留用于回退和测试。
 
         Args:
             fills: 原始成交记录列表
@@ -563,3 +565,31 @@ class TradePairingEngine:
         else:
             # 秒
             return datetime.fromtimestamp(timestamp)
+
+    async def pair_fills_into_trades(
+        self,
+        fills: List[dict],
+        current_positions: Optional[Dict[str, dict]] = None
+    ) -> List[dict]:
+        """配对开仓和平仓成交记录(v2 - 时间窗口聚合算法)。
+
+        Args:
+            fills: 原始成交记录列表
+            current_positions: 当前持仓状态 {symbol: position_info}
+
+        Returns:
+            完整交易列表
+        """
+        if current_positions is None:
+            self.logger.warning("未提供current_positions,使用空字典(可能导致未平仓周期被错误处理)")
+            current_positions = {}
+
+        # 使用PositionCycleBuilder构建周期
+        builder = PositionCycleBuilder()
+        cycles = await builder.build_cycles(fills, current_positions)
+
+        # 转换为Trade字典格式
+        trades = [cycle.to_trade_dict() for cycle in cycles]
+
+        self.logger.info(f"配对完成(v2): {len(trades)} 条完整交易")
+        return trades
