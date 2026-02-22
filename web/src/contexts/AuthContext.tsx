@@ -6,6 +6,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import type { User } from '../types';
 import { api } from '../lib/api';
+import { decodeToken, getTokenTimeUntilExpiry, isTokenExpired } from '../utils/token';
 
 interface AuthContextType {
   user: User | null;
@@ -44,15 +45,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const savedUser = localStorage.getItem('auth_user');
 
       if (savedToken && savedUser) {
-        // 已有登录信息，恢复登录状态
-        const userData = JSON.parse(savedUser);
-        setToken(savedToken);
-        setUser(userData);
+        // 管理员模式不需要检查刷新
         if (savedToken === 'admin-mode') {
+          const userData = JSON.parse(savedUser);
+          setToken(savedToken);
+          setUser(userData);
           setIsAdmin(true);
-        }
+        } else {
+          // 检查 token 是否已过期
+          if (isTokenExpired(savedToken)) {
+            console.warn('Token已过期，清除登录状态');
+            localStorage.removeItem('auth_token');
+            localStorage.removeItem('auth_user');
+            localStorage.removeItem('refresh_token');
+            setIsLoading(false);
+            return;
+          }
 
-        // 调试信息：显示恢复的登录状态
+          // 检查是否需要刷新（剩余时间少于1天）
+          const ONE_DAY = 24 * 60 * 60 * 1000;
+          const timeUntilExpiry = getTokenTimeUntilExpiry(savedToken);
+
+          if (timeUntilExpiry !== null && timeUntilExpiry < ONE_DAY) {
+            console.info('Token即将过期，尝试自动刷新...');
+            const refreshToken = localStorage.getItem('refresh_token');
+
+            if (refreshToken) {
+              try {
+                const response = await api.refreshToken(refreshToken);
+                if (response.success && response.data?.access_token) {
+                  const newToken = response.data.access_token;
+                  localStorage.setItem('auth_token', newToken);
+                  setToken(newToken);
+                  console.info('Token自动刷新成功');
+                } else {
+                  throw new Error('刷新响应无效');
+                }
+              } catch (error) {
+                console.warn('Token刷新失败:', error);
+                // 刷新失败，清除登录状态
+                localStorage.removeItem('auth_token');
+                localStorage.removeItem('auth_user');
+                localStorage.removeItem('refresh_token');
+                setIsLoading(false);
+                return;
+              }
+            } else {
+              console.warn('无 refresh_token，跳过自动刷新');
+            }
+          }
+
+          // 恢复登录状态
+          const userData = JSON.parse(savedUser);
+          setToken(savedToken);
+          setUser(userData);
+        }
       } else if (ADMIN_MODE_ENABLED) {
         // 管理员模式：自动登录
         const adminUser: User = {
