@@ -56,7 +56,7 @@ class Settings(BaseSettings):
         description="JWT密钥（生产环境必须修改）"
     )
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=1440, ge=1, le=43200)  # 最长30天
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=10080, ge=1, le=10080)  # 7天 (10080分钟)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=30, ge=1, le=365)
 
     # 密码策略
@@ -165,8 +165,13 @@ class Settings(BaseSettings):
     TRAILING_STOP_START_PNL: float = Field(default=0.03, ge=0.01, le=0.1)  # 动态止损启动百分比（杠杆后，如3%）
     TRAILING_STOP_DISTANCE_PCT: float = Field(default=0.03, ge=0.01, le=0.1)  # 动态止损距离（杠杆后，如3%）
     TRAILING_STOP_MIN_UPDATE_PCT: float = Field(default=0.001, ge=0.0001, le=0.01)  # 最小更新幅度（如0.1%）
+    TRAILING_STOP_CHECK_INTERVAL: int = Field(default=120, ge=30, le=600)  # 追踪止损监控周期（秒，如120秒=2分钟）
 
-    STOP_LOSS_CHECK_INTERVAL: int = Field(default=120, ge=30, le=600)  # 止损监控周期（秒，如120秒=2分钟）
+    # 动态止损功能开关（设为false时，AI必须提供止损/止盈价格）
+    ENABLE_DYNAMIC_STOP_LOSS: bool = False
+
+    # 追踪止损功能开关（独立系统，盈利后启动追踪）
+    ENABLE_TRAILING_STOP_LOSS: bool = False
 
     # =========================================================================
     # 市场数据配置
