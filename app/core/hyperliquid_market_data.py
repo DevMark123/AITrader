@@ -1,7 +1,7 @@
 """Hyperliquid市场数据获取器。
 
 从Hyperliquid获取详细的市场数据用于AI决策：
-- 12条1小时K线（12小时数据）
+- 12条4小时K线（48小时数据）
 - 6条15分钟K线（1.5小时数据）
 - 订单簿深度
 - 资金费率
@@ -22,7 +22,7 @@ class HyperliquidMarketDataFetcher:
     """Hyperliquid市场数据获取器。
 
     为AI决策提供完整的市场数据：
-    - 多时间周期K线数据（1小时和15分钟）
+    - 多时间周期K线数据（4小时和15分钟）
     - 订单簿深度
     - 资金费率
     - 24小时统计数据
@@ -63,6 +63,40 @@ class HyperliquidMarketDataFetcher:
             await self.exchange.close()
             self._connected = False
 
+    async def _get_klines_with_fallback(
+        self, coin: str, interval: str, limit: int
+    ) -> List:
+        """获取K线数据，支持fallback机制。
+
+        如果4h数据获取失败，自动fallback到1h数据（适用于某些币种可能没有4h数据的情况）。
+
+        Args:
+            coin: 币种符号
+            interval: 时间间隔（如"4h"）
+            limit: 获取数量
+
+        Returns:
+            List: K线数据列表
+        """
+        try:
+            klines = await self.exchange.get_klines(coin, interval, limit)
+            logger.debug(f"  [{coin}] {interval}K线获取成功: {len(klines)}根")
+            return klines
+        except Exception as e:
+            if interval == "4h":
+                logger.warning(f"  [{coin}] 4hK线获取失败，尝试fallback到1h: {e}")
+                try:
+                    # Fallback到1h，获取更多根数以保持相似的时间覆盖
+                    klines_1h = await self.exchange.get_klines(coin, "1h", limit * 4)
+                    logger.info(f"  [{coin}] 1hK线获取成功（fallback）: {len(klines_1h)}根")
+                    return klines_1h
+                except Exception as e2:
+                    logger.error(f"  [{coin}] 1hK线 fallback也失败: {e2}")
+                    raise
+            else:
+                logger.error(f"  [{coin}] {interval}K线获取失败: {e}")
+                raise
+
     async def fetch_symbol_data(self, symbol: str) -> Dict:
         """获取单个币种的完整市场数据。
 
@@ -76,7 +110,7 @@ class HyperliquidMarketDataFetcher:
                 - volume_24h: 24小时成交量
                 - high_24h: 24小时最高价
                 - low_24h: 24小时最低价
-                - klines_1h: 1小时K线列表（12根，12小时数据）
+                - klines_4h: 4小时K线列表（12根，48小时数据）
                 - klines_15m: 15分钟K线列表（6根，1.5小时数据）
                 - orderbook: 订单簿深度
                 - funding_rate: 资金费率
@@ -98,7 +132,7 @@ class HyperliquidMarketDataFetcher:
 
             results = await asyncio.gather(
                 self.exchange.get_ticker_24h(coin),
-                self.exchange.get_klines(coin, "1h", 12),
+                self._get_klines_with_fallback(coin, "4h", 12),
                 self.exchange.get_klines(coin, "15m", 6),
                 self.exchange.get_orderbook(coin, 10),
                 self.exchange.get_funding_rate(coin),
@@ -109,13 +143,13 @@ class HyperliquidMarketDataFetcher:
             logger.info(f"  [{coin}] 5个API并发获取完成，耗时 {api_duration:.2f}秒")
 
             # 解析结果
-            ticker, klines_1h, klines_15m, orderbook, funding = results
+            ticker, klines_4h, klines_15m, orderbook, funding = results
 
             # 记录每个API的结果状态
             if isinstance(ticker, Exception):
                 logger.warning(f"  [{coin}] ticker获取失败: {ticker}")
-            if isinstance(klines_1h, Exception):
-                logger.warning(f"  [{coin}] 1hK线获取失败: {klines_1h}")
+            if isinstance(klines_4h, Exception):
+                logger.warning(f"  [{coin}] 4hK线获取失败: {klines_4h}")
             if isinstance(klines_15m, Exception):
                 logger.warning(f"  [{coin}] 15mK线获取失败: {klines_15m}")
             if isinstance(orderbook, Exception):
@@ -130,7 +164,7 @@ class HyperliquidMarketDataFetcher:
                 "volume_24h": ticker.get("volume_24h", 0),
                 "high_24h": ticker.get("high_24h", 0),
                 "low_24h": ticker.get("low_24h", 0),
-                "klines_1h": klines_1h if not isinstance(klines_1h, Exception) else [],
+                "klines_4h": klines_4h if not isinstance(klines_4h, Exception) else [],
                 "klines_15m": klines_15m if not isinstance(klines_15m, Exception) else [],
                 "orderbook": orderbook if not isinstance(orderbook, Exception) else {},
                 "funding_rate": funding.get("funding_rate", 0) if not isinstance(funding, Exception) else 0.0,
@@ -145,7 +179,7 @@ class HyperliquidMarketDataFetcher:
                 f"✅ [{coin}] 数据获取成功，总耗时 {total_duration:.2f}秒 | "
                 f"价格=${data['current_price']:.2f}, "
                 f"24h涨跌={data['price_change_24h']:+.2f}%, "
-                f"1hK线={len(data['klines_1h'])}根, "
+                f"4hK线={len(data['klines_4h'])}根, "
                 f"15mK线={len(data['klines_15m'])}根"
             )
 
@@ -291,12 +325,12 @@ async def test_hyperliquid_market_data():
         print(f"\n当前价格: ${data['current_price']:.2f}")
         print(f"24h涨跌: {data['price_change_24h']:+.2f}%")
         print(f"24h成交量: ${data['volume_24h']:,.0f}")
-        print(f"1h K线数量: {len(data['klines_1h'])}")
+        print(f"4h K线数量: {len(data['klines_4h'])}")
         print(f"15m K线数量: {len(data['klines_15m'])}")
         print(f"资金费率: {data['funding_rate']:.4f}%")
 
-        print("\n1小时K线数据（最近3根）:")
-        print(fetcher.format_klines_for_ai(data['klines_1h'], "1小时"))
+        print("\n4小时K线数据（最近3根）:")
+        print(fetcher.format_klines_for_ai(data['klines_4h'], "4小时"))
 
         print("\n15分钟K线数据（最近3根）:")
         print(fetcher.format_klines_for_ai(data['klines_15m'], "15分钟"))
