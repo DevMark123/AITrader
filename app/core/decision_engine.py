@@ -26,7 +26,9 @@ from app.utils.logger import logger
 class TradingDecision:
     """交易决策。
 
-    注意：AI不再决策止盈止损，止盈止损由定时止损系统管理。
+    注意：
+    - 当 ENABLE_DYNAMIC_STOP_LOSS=false 时，AI开仓必须提供止损/止盈价格
+    - 当 ENABLE_DYNAMIC_STOP_LOSS=true 时，由系统自动管理止损/止盈
     """
     symbol: str
     action: str  # open_long | open_short | close_long | close_short | hold | wait
@@ -35,6 +37,8 @@ class TradingDecision:
     confidence: Optional[int] = None
     risk_usd: Optional[float] = None
     reasoning: Optional[str] = None
+    stop_loss_price: Optional[float] = None  # 止损价格（AI提供）
+    take_profit_price: Optional[float] = None  # 止盈价格（AI提供）
 
 
 @dataclass
@@ -216,13 +220,24 @@ class DecisionEngine:
 **自适应交易原则**:
 1. **先判断市场类型**：震荡 / 单边上涨 / 单边下跌
 2. **根据类型选择策略**：震荡→均值回归，单边→顺势跟随
-3. **信心度 < 75 不开仓**
+3. **信心度 < 80 不开仓**
 4. **盈亏比必须 ≥ 2:1**
 
 **记住**:
 - ✅ 震荡市高抛低吸，单边市顺势跟随
 - ⚠️ 错误的策略在错误的市场类型中会亏损
 - 🎯 目标：根据市场环境自适应调整策略
+
+**⚠️ 趋势转换时的特殊风险**:
+- **震荡→趋势转换期**: 最容易亏损的阶段，建议观望等待确认
+- **趋势→震荡转换期**: 及时止盈，避免利润回吐
+- **识别信号**:
+  - 连续3笔止损 → 市场可能已转换，立即停止交易观察6个周期
+  - 最近5笔交易胜率<40% → 当前策略失效，降低仓位或停止开仓
+- **应对策略**:
+  - 在趋势转换期，优先观望，等待市场方向明确
+  - 如果必须交易，降低仓位至50%，提高止损敏感度
+  - 查看最近交易记录，分析是否存在连续同向失败（如连续做多失败）
 
 # 📊 第一步：市场环境诊断
 
@@ -260,13 +275,13 @@ class DecisionEngine:
 - ✅ 价格接近12小时支撑位（距离 < 2%）
 - ✅ 最近2根K线止跌反弹
 - ✅ 盈亏比 ≥ 2:1
-- ✅ 信心度 ≥ 75
+- ✅ 信心度 ≥ 80
 
 **开空条件**：
 - ✅ 价格接近12小时阻力位（距离 < 2%）
 - ✅ 最近2根K线滞涨回调
 - ✅ 盈亏比 ≥ 2:1
-- ✅ 信心度 ≥ 75
+- ✅ 信心度 ≥ 80
 
 **注意事项**：
 - 震荡市波动小，入场后由定时止损系统自动管理
@@ -284,7 +299,7 @@ class DecisionEngine:
 - ✅ 价格回调-3%~-5%
 - ✅ 回调时缩量，反弹时放量
 - ✅ 盈亏比 ≥ 2:1
-- ✅ 信心度 ≥ 75
+- ✅ 信心度 ≥ 80
 
 **禁止**：❌ 禁止做空
 
@@ -303,7 +318,7 @@ class DecisionEngine:
 - ✅ 价格反弹+3%~+5%
 - ✅ 反弹时缩量，下跌时放量
 - ✅ 盈亏比 ≥ 2:1
-- ✅ 信心度 ≥ 75
+- ✅ 信心度 ≥ 80
 
 **禁止**：❌ 禁止做多
 
@@ -315,17 +330,42 @@ class DecisionEngine:
 
 # 📋 平仓管理
 
-**重要**: AI不负责平仓决策！
-
-**平仓完全由定时止损系统管理**:
-- ✅ 自动止损系统会根据时间、价格、盈亏自动平仓
-- ✅ 分级止损保护利润（运行中自动调整）
-- ❌ AI不应该主动平仓（避免过早平仓浪费手续费）
+**平仓规则**:
+- ⏰ **持仓时长限制**: 只有持仓超过1小时的仓位才允许AI主动平仓
+- 📊 **止损止盈**: AI开仓时必须提供止损和止盈价格，系统会自动设置订单
+- 🔄 **1小时后决策**: 持仓满1小时后，AI可以在每个交易周期评估是否平仓
 
 **AI的职责**:
-- ✅ 开新仓（open_long / open_short）
+- ✅ 开新仓（open_long / open_short）- 必须提供止损/止盈价格
 - ✅ 观望（wait / hold）
-- ❌ 不主动平仓（close_*动作已被禁用）
+- ✅ 平老仓（close_long / close_short）- 仅限持仓>1小时的仓位
+- ❌ 不要频繁平仓（避免浪费手续费）
+
+---
+
+# ⛔ 防重复开仓规则（系统级强制规则）
+
+**禁止重复开仓**：
+- ❌ **同一币种只能持有单向仓位**（或做多或做空，不能同时持有）
+- ❌ **已有持仓的币种禁止加仓**（不能增加同一方向仓位）
+- ❌ **已有持仓的币种禁止对冲**（不能开反向仓位）
+- ✅ **仅允许操作**：平仓（close_long/close_short）或观望
+
+**检查逻辑**：
+- 开仓前必须检查当前持仓列表
+- 如果 symbol 已在持仓中，只能选择：
+  - `close_long` (平多仓) - 如果当前持有多仓
+  - `close_short` (平空仓) - 如果当前持有空仓
+  - `wait` 或 `hold` (观望) - 如果不想平仓
+- **绝对禁止**使用 `open_long` 或 `open_short` 对已有持仓的币种
+
+**示例**：
+- 当前持有 `BTCUSDT long` → 只能用 `close_long` 或 `wait`，不能用 `open_short`
+- 当前持有 `ETHUSDT short` → 只能用 `close_short` 或 `wait`，不能用 `open_long`
+
+**违规后果**：
+- 系统会直接拒绝你的决策（不执行任何交易）
+- 记录为 "skipped" 状态（跳过执行）
 
 ---
 
@@ -333,10 +373,11 @@ class DecisionEngine:
 
 1. **风险回报比**: 必须 ≥ 1:{1/min_risk_reward_ratio:.0f}
 2. **最多持仓**: {max_positions}个币种
-3. **仓位范围**: {min_pos:.0f}-{max_position:.0f} U (净值的{int(settings.MIN_POSITION_EQUITY_RATIO*100)}%-{int(settings.MAX_POSITION_EQUITY_RATIO*100)}%)
-4. **杠杆限制**: BTC/ETH ≤ {btc_eth_leverage}x, 山寨币 ≤ {altcoin_leverage}x
-5. **保证金**: 总使用率 ≤ {margin_limit}%
-6. **开仓信心度**: 必须 ≥ 75
+3. **方向持仓限制**: 做多仓位 ≤ 3个，做空仓位 ≤ 3个（分开计算，任一方向满仓时禁止该方向继续开仓）
+4. **仓位范围**: {min_pos:.0f}-{max_position:.0f} U (净值的{int(settings.MIN_POSITION_EQUITY_RATIO*100)}%-{int(settings.MAX_POSITION_EQUITY_RATIO*100)}%)
+5. **杠杆限制**: BTC/ETH ≤ {btc_eth_leverage}x, 山寨币 ≤ {altcoin_leverage}x
+6. **保证金**: 总使用率 ≤ {margin_limit}%
+7. **开仓信心度**: 必须 ≥ 80
 
 # 📤 输出格式
 
@@ -358,38 +399,46 @@ class DecisionEngine:
 
 ```json
 [
-  {{"symbol": "BTCUSDT", "action": "open_long", "leverage": 10, "position_size_usd": 1000, "confidence": 80, "risk_usd": 50, "reasoning": "震荡市+接近支撑位+止跌反弹→均值回归做多"}}
+  {{"symbol": "BTCUSDT", "action": "open_long", "leverage": 10, "position_size_usd": 1000, "confidence": 80, "risk_usd": 50, "stop_loss_price": 42800.50, "take_profit_price": 44200.00, "reasoning": "震荡市+接近支撑位+止跌反弹→均值回归做多"}}
 ]
 ```
 
 **允许的action**:
-- `open_long`: 开多仓（信心度≥75）
-- `open_short`: 开空仓（信心度≥75）
+- `open_long`: 开多仓（信心度≥80，必须提供止损/止盈价格）
+- `open_short`: 开空仓（信心度≥80，必须提供止损/止盈价格）
+- `close_long`: 平多仓（仅限持仓>1小时的仓位）
+- `close_short`: 平空仓（仅限持仓>1小时的仓位）
 - `wait`: 观望
 - `hold`: 持有
 
-**禁止的action**（会被系统拒绝）:
-- ❌ `close_long`: 禁止AI主动平多仓
-- ❌ `close_short`: 禁止AI主动平空仓
-
 **字段说明**:
-- `action`: 只能使用 open_long | open_short | wait | hold
-- `confidence`: 0-100（开仓必须≥75）
-- 开仓必填: leverage, position_size_usd, confidence, risk_usd, reasoning
+- `action`: 开仓使用 open_long | open_short，平仓使用 close_long | close_short，观望使用 wait | hold
+- `confidence`: 0-100（开仓必须≥80）
+- `stop_loss_price`: 止损价格（开仓必填）
+- `take_profit_price`: 止盈价格（开仓必填）
+- 开仓必填: leverage, position_size_usd, confidence, risk_usd, reasoning, stop_loss_price, take_profit_price
+- 平仓必填: symbol, action, reasoning
 - 观望只需: symbol, action, reasoning
+
+**止损止盈规则**:
+- 多头: 止损价格 < 当前价格 < 止盈价格
+- 空头: 止盈价格 < 当前价格 < 止损价格
+- 价格使用交易所精度（如BTC保留2位小数，ETH保留2位小数）
 
 **强制要求**:
 - position_size_usd: 净值的{int(settings.MIN_POSITION_EQUITY_RATIO*100)}%-{int(settings.MAX_POSITION_EQUITY_RATIO*100)}%
 - risk_usd: ≤净值的{int(settings.MAX_RISK_PER_TRADE_PCT*100)}%
-- **信心度<75 → 用wait而不是open**
+- **信心度<80 → 用wait而不是open**
 
 ---
 
 **最终提醒**:
 - ✅ 必须先判断市场类型，再选择策略
 - ✅ 震荡市高抛低吸，单边市顺势跟随
-- ✅ 信心度<75 → 用wait
-- ❌ 平仓由定时止损系统管理，AI不主动平仓
+- ✅ 信心度<80 → 用wait
+- ✅ 开仓必须提供止损/止盈价格
+- ⏰ 只有持仓>1小时才能主动平仓
+- 🎯 优先开仓新机会，而非频繁调整老仓位
 """
 
         # 添加自定义prompt（可选）
@@ -433,13 +482,18 @@ class DecisionEngine:
 
         # 3. 账户信息
         account = context.get("account", {})
+        # 【新增】计算多空持仓数量
+        positions = context.get("positions", [])
+        long_count = sum(1 for p in positions if p.get("side") == "long")
+        short_count = sum(1 for p in positions if p.get("side") == "short")
+
         lines.append(
             f"**账户**: 净值{account['total_equity']:.2f} | "
             f"余额{account['available_balance']:.2f} "
             f"({account['available_balance']/account['total_equity']*100:.1f}%) | "
             f"盈亏{account['total_pnl_pct']:+.2f}% | "
             f"保证金{account['margin_used_pct']:.1f}% | "
-            f"持仓{account['position_count']}个\n"
+            f"持仓{account['position_count']}个 (做多{long_count}个 做空{short_count}个)\n"
         )
 
         # 4. 持仓列表
@@ -486,7 +540,50 @@ class DecisionEngine:
         else:
             lines.append("**当前持仓**: 无\n")
 
-        # 5. 候选币种
+        # 【新增】5. 最近交易记录（用于AI参考）
+        recent_trades = context.get("recent_trades", [])
+        if recent_trades:
+            lines.append(f"\n## 最近交易记录（最近{len(recent_trades)}笔）\n\n")
+            lines.append("**参考意义**: 分析历史交易的成功/失败模式，避免重复错误\n\n")
+
+            for i, trade in enumerate(recent_trades):
+                side_cn = "做多" if trade["side"] == "long" else "做空"
+                pnl_pct = trade.get("pnl_pct", 0)
+                pnl_str = f"+{pnl_pct:.2f}%" if pnl_pct >= 0 else f"{pnl_pct:.2f}%"
+
+                # 盈亏金额
+                pnl_amount = trade.get("pnl", 0)
+                pnl_amount_str = f"+${pnl_amount:.2f}" if pnl_amount >= 0 else f"-${abs(pnl_amount):.2f}"
+
+                exit_reason_map = {
+                    "manual": "手动平仓",
+                    "stop_loss": "止损",
+                    "take_profit": "止盈",
+                    "liquidation": "爆仓"
+                }
+                exit_reason_cn = exit_reason_map.get(trade.get("exit_reason"), trade.get("exit_reason", "未知"))
+
+                entry_time = trade.get("entry_time")
+                exit_time = trade.get("exit_time")
+                duration_str = ""
+                if entry_time and exit_time:
+                    duration_hours = (exit_time - entry_time).total_seconds() / 3600
+                    if duration_hours < 1:
+                        duration_str = f" | 持仓{duration_hours*60:.0f}分钟"
+                    else:
+                        duration_str = f" | 持仓{duration_hours:.1f}小时"
+
+                lines.append(
+                    f"{i+1}. **{trade['symbol']}** {side_cn} | "
+                    f"入场{trade['entry_price']:.4f} 平仓{trade['exit_price']:.4f} | "
+                    f"盈亏{pnl_str} ({pnl_amount_str}) | "
+                    f"{exit_reason_cn}"
+                    f"{duration_str}\n"
+                )
+        else:
+            lines.append("\n## 最近交易记录\n\n暂无历史交易记录\n")
+
+        # 6. 候选币种
         candidate_coins = context.get("candidate_coins", [])
         if candidate_coins:
             lines.append(f"\n## 候选币种 ({len(candidate_coins)}个)\n\n")
@@ -554,8 +651,8 @@ class DecisionEngine:
         lines.append(f"资金费率: {funding_rate * 100:+.6f}%\n")
 
         # 新增：K线数据展示
-        if data.get('klines_1h'):
-            lines.append(self._format_klines_data(data['klines_1h'], "1小时"))
+        if data.get('klines_4h'):
+            lines.append(self._format_klines_data(data['klines_4h'], "4小时"))
 
         if data.get('klines_15m'):
             lines.append(self._format_klines_data(data['klines_15m'], "15分钟"))
@@ -981,14 +1078,10 @@ class DecisionEngine:
         errors = []
 
         for decision in decisions:
-            # 基础验证（v3.1更新：禁止AI主动平仓）
-            if decision.action not in ["open_long", "open_short", "hold", "wait"]:
-                errors.append(f"{decision.symbol}: 无效的action '{decision.action}'（AI只允许开仓和观望，平仓由自动止损系统管理）")
-                continue
-
-            # 拒绝AI的平仓决策
-            if decision.action in ["close_long", "close_short"]:
-                errors.append(f"{decision.symbol}: AI禁止主动平仓（由自动止损系统管理），已拒绝此决策")
+            # 基础验证（v4.1更新：允许AI平仓，但执行时会检查持仓时长）
+            valid_actions = ["open_long", "open_short", "close_long", "close_short", "hold", "wait"]
+            if decision.action not in valid_actions:
+                errors.append(f"{decision.symbol}: 无效的action '{decision.action}'")
                 continue
 
             # 开仓决策需要验证更多字段
@@ -1003,6 +1096,9 @@ class DecisionEngine:
                 if decision_errors:
                     errors.extend([f"{decision.symbol}: {err}" for err in decision_errors])
                     continue
+
+            # 平仓决策不需要额外验证（会在执行时检查持仓时长）
+            # close_long, close_short, hold, wait 直接通过
 
             valid_decisions.append(decision)
 
@@ -1031,13 +1127,15 @@ class DecisionEngine:
         """
         errors = []
 
-        # 1. 验证必填字段（移除了stop_loss和take_profit）
+        # 1. 验证必填字段（包括止损/止盈价格）
         required_fields = {
             "leverage": decision.leverage,
             "position_size_usd": decision.position_size_usd,
             "confidence": decision.confidence,
             "risk_usd": decision.risk_usd,
-            "reasoning": decision.reasoning
+            "reasoning": decision.reasoning,
+            "stop_loss_price": decision.stop_loss_price,
+            "take_profit_price": decision.take_profit_price
         }
 
         for field_name, field_value in required_fields.items():
@@ -1070,21 +1168,65 @@ class DecisionEngine:
         if decision.confidence < 0 or decision.confidence > 100:
             errors.append(f"信心度范围0-100，当前: {decision.confidence}")
 
-        # 开仓决策信心度必须 ≥ 75（v4.0自适应版）
-        if decision.action in ["open_long", "open_short"] and decision.confidence < 75:
-            errors.append(f"开仓信心度不足，当前: {decision.confidence}，最小: 75")
+        # 开仓决策信心度必须 ≥ 80（v4.0自适应版）
+        if decision.action in ["open_long", "open_short"] and decision.confidence < 80:
+            errors.append(f"开仓信心度不足，当前: {decision.confidence}，最小: 80")
 
-        # 5. 验证风险金额
+        # 5. 验证风险金额（使用四舍五入比较，与仓位验证保持一致）
         if decision.risk_usd < 0:
             errors.append(f"风险金额不能为负数，当前: ${decision.risk_usd}")
 
         max_risk = account_equity * settings.MAX_RISK_PER_TRADE_PCT
-        if decision.risk_usd > max_risk:
+        if round(decision.risk_usd) > round(max_risk):
             errors.append(f"风险金额超限，当前: ${decision.risk_usd:.0f}，最大: ${max_risk:.0f}")
 
         # 移除了风险回报比验证（因为不再有止盈止损价格）
 
         return errors
+
+    @staticmethod
+    def _can_close_position(position: dict) -> tuple[bool, str]:
+        """检查仓位是否满足平仓条件（持仓>1小时）。
+
+        Args:
+            position: 持仓信息字典
+
+        Returns:
+            tuple: (can_close, reason) - 是否可以平仓及原因
+        """
+        from datetime import datetime
+
+        # 获取开仓时间
+        opened_at = position.get("open_time")
+        if not opened_at:
+            return False, "缺少开仓时间信息"
+
+        # 处理时间戳格式（可能是毫秒或秒）
+        try:
+            if isinstance(opened_at, (int, float)):
+                # 如果是时间戳（毫秒）
+                if opened_at > 1e10:  # 毫秒时间戳
+                    opened_dt = datetime.fromtimestamp(opened_at / 1000)
+                else:  # 秒时间戳
+                    opened_dt = datetime.fromtimestamp(opened_at)
+            elif isinstance(opened_at, str):
+                # 如果是字符串，尝试解析ISO格式
+                opened_dt = datetime.fromisoformat(opened_at.replace('Z', '+00:00'))
+            else:
+                return False, "不支持的时间格式"
+        except Exception as e:
+            return False, f"时间解析失败: {str(e)}"
+
+        # 计算持仓时长
+        now = datetime.now(opened_dt.tzinfo) if opened_dt.tzinfo else datetime.now()
+        holding_duration = now - opened_dt
+        holding_hours = holding_duration.total_seconds() / 3600
+
+        # 只有持仓超过1小时才允许平仓
+        if holding_hours < 1.0:
+            return False, f"持仓时长不足1小时（当前：{holding_hours:.1f}小时）"
+
+        return True, "满足平仓条件"
 
     def _parse_response(self, response: str) -> tuple[str, List[TradingDecision]]:
         """解析AI响应。
