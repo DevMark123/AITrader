@@ -96,25 +96,32 @@ async def start_trade_sync(
         )
 
     # 2. 注册定时任务
+    # 注意：自动同步任务已禁用，改为手动触发
+    # 原因：交易记录已在执行引擎中实时记录，无需定时同步
+    # 如需同步历史数据，请使用 POST /api/trades/sync/full-history API 端点
     scheduler = get_task_scheduler()
 
     try:
-        job_id = scheduler.add_hyperliquid_trade_sync_task(
-            user_id=current_user.id,
-            trader_id=trader_id,
-            private_key=config["private_key"],
-            interval_minutes=interval_minutes,
-            testnet=config["testnet"]
-        )
+        # 自动同步任务已禁用
+        # job_id = scheduler.add_hyperliquid_trade_sync_task(
+        #     user_id=current_user.id,
+        #     trader_id=trader_id,
+        #     private_key=config["private_key"],
+        #     interval_minutes=interval_minutes,
+        #     testnet=config["testnet"]
+        # )
+
+        logger.info("ℹ️ 交易同步改为手动触发模式")
+        logger.info("ℹ️ 使用 POST /api/trades/sync/full-history 手动同步历史数据")
 
         return APIResponse(
             success=True,
-            message=f"交易同步任务已启动，每 {interval_minutes} 分钟执行一次",
-            data={"job_id": job_id, "interval_minutes": interval_minutes}
+            message="交易同步已改为手动触发模式，请使用 POST /api/trades/sync/full-history 进行手动同步",
+            data={"mode": "manual", "endpoint": "/api/trades/sync/full-history"}
         )
     except Exception as e:
-        logger.error(f"启动交易同步任务失败: {e}")
-        raise HTTPException(status_code=500, detail=f"启动任务失败: {str(e)}")
+        logger.error(f"交易同步任务配置失败: {e}")
+        raise HTTPException(status_code=500, detail=f"配置失败: {str(e)}")
 
 
 @router.post("/sync/stop")

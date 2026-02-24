@@ -71,10 +71,26 @@ async def lifespan(app: FastAPI):
     task_scheduler.start()
     logger.info("任务调度器启动完成")
 
+    # 启动追踪止损管理器（如果配置启用）
+    if settings.ENABLE_TRAILING_STOP_LOSS:
+        from app.services.trailing_stop_loss_manager import get_trailing_stop_manager
+        trailing_stop_manager = get_trailing_stop_manager()
+        await trailing_stop_manager.start()
+        logger.info("追踪止损管理器启动完成")
+    else:
+        logger.info("追踪止损功能未启用")
+
     yield
 
     # 关闭时执行
     logger.info("正在关闭AI Trading System API...")
+
+    # 关闭追踪止损管理器
+    if settings.ENABLE_TRAILING_STOP_LOSS:
+        from app.services.trailing_stop_loss_manager import get_trailing_stop_manager
+        trailing_stop_manager = get_trailing_stop_manager()
+        await trailing_stop_manager.stop()
+        logger.info("追踪止损管理器已关闭")
 
     # 关闭任务调度器
     task_scheduler.shutdown()

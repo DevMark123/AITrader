@@ -166,63 +166,6 @@ class LiveExecutor(BaseExecutor):
         self.initial_balance = initial_balance if initial_balance is not None else 10000.0
         logger.info(f"真实交易执行器初始化完成 (exchange={type(exchange).__name__}, initial_balance={self.initial_balance})")
 
-    def _calculate_initial_stop_loss(
-        self,
-        entry_price: float,
-        position_side: str,
-        leverage: float
-    ) -> float:
-        """计算初始止损价格（杠杆后-5%）。
-
-        注意：5%是杠杆后的盈亏百分比，实际价格变动需要除以杠杆。
-        例如：10倍杠杆的5%盈亏 = 实际价格变动0.5%。
-
-        Args:
-            entry_price: 开仓成交价
-            position_side: 持仓方向 ("long" 或 "short")
-            leverage: 杠杆倍数
-
-        Returns:
-            止损价格
-        """
-        STOP_LOSS_PNL_PCT = 0.05  # 杠杆后盈亏百分比（后续可配置）
-
-        # 实际价格变动百分比 = 杠杆后盈亏 / 杠杆
-        actual_price_change_pct = STOP_LOSS_PNL_PCT / leverage
-
-        if position_side.lower() == "long":
-            return entry_price * (1 - actual_price_change_pct)
-        else:  # short
-            return entry_price * (1 + actual_price_change_pct)
-
-    def _calculate_take_profit(
-        self,
-        entry_price: float,
-        position_side: str,
-        leverage: float
-    ) -> float:
-        """计算止盈价格（杠杆后+5%）。
-
-        注意：5%是杠杆后的盈亏百分比，实际价格变动需要除以杠杆。
-
-        Args:
-            entry_price: 开仓成交价
-            position_side: 持仓方向 ("long" 或 "short")
-            leverage: 杠杆倍数
-
-        Returns:
-            止盈价格
-        """
-        TAKE_PROFIT_PNL_PCT = 0.05  # 杠杆后盈亏百分比（后续可配置）
-
-        # 实际价格变动百分比 = 杠杆后盈亏 / 杠杆
-        actual_price_change_pct = TAKE_PROFIT_PNL_PCT / leverage
-
-        if position_side.lower() == "long":
-            return entry_price * (1 + actual_price_change_pct)
-        else:  # short
-            return entry_price * (1 - actual_price_change_pct)
-
     async def open_long(
         self,
         symbol: str,
@@ -254,63 +197,52 @@ class LiveExecutor(BaseExecutor):
                     execution_time=datetime.now()
                 )
 
-            # 2. 设置初始止损（杠杆后-5%）和50%止盈单（杠杆后+5%）
+            # 2. 设置止损和止盈（使用AI提供的价格）
             sl_order_id = None
             tp_order_id = None
             if order_result.price:
                 try:
-                    # 2.1 设置初始止损（覆盖全部仓位）
-                    stop_loss_price = self._calculate_initial_stop_loss(
-                        entry_price=order_result.price,
-                        position_side="long",
-                        leverage=leverage
-                    )
-
-                    sl_set = await self.exchange.set_stop_loss(
-                        symbol=symbol,
-                        price=stop_loss_price,
-                        quantity=0  # 0表示自动适配整个持仓
-                    )
-
-                    if sl_set:
-                        logger.info(
-                            f"✅ 初始止损设置成功: {symbol} "
-                            f"开仓@{order_result.price:.4f} → "
-                            f"止损@{stop_loss_price:.4f} (-5%/{leverage}x杠杆)"
+                    # 2.1 设置止损（如果AI提供了止损价格）
+                    if stop_loss:
+                        sl_set = await self.exchange.set_stop_loss(
+                            symbol=symbol,
+                            price=stop_loss,
+                            quantity=0  # 0表示自动适配整个持仓
                         )
+
+                        if sl_set:
+                            logger.info(
+                                f"✅ 止损设置成功: {symbol} "
+                                f"开仓@{order_result.price:.4f} → "
+                                f"止损@{stop_loss:.4f}"
+                            )
+                        else:
+                            logger.warning(f"⚠️ 止损设置失败: {symbol}")
                     else:
-                        logger.warning(
-                            f"⚠️ 初始止损设置失败: {symbol} "
-                            f"（将依赖定时止损系统兜底）"
-                        )
+                        logger.info("⏸️ AI未提供止损价格，跳过止损设置")
+
                 except Exception as e:
-                    logger.warning(f"⚠️ 设置初始止损失败: {e}，开仓流程继续")
+                    logger.warning(f"⚠️ 设置止损失败: {e}，开仓流程继续")
 
                 try:
-                    # 2.2 设置50%止盈单
-                    take_profit_price = self._calculate_take_profit(
-                        entry_price=order_result.price,
-                        position_side="long",
-                        leverage=leverage
-                    )
-
-                    tp_set = await self.exchange.set_take_profit(
-                        symbol=symbol,
-                        price=take_profit_price,
-                        quantity=quantity * 0.5  # 50%仓位
-                    )
-
-                    if tp_set:
-                        logger.info(
-                            f"✅ 50%%止盈单设置成功: {symbol} "
-                            f"开仓@{order_result.price:.4f} → "
-                            f"止盈@{take_profit_price:.4f} (+5%/{leverage}x杠杆, "
-                            f"平仓{quantity * 0.5:.4f}个)"
+                    # 2.2 设置止盈（如果AI提供了止盈价格）
+                    if take_profit:
+                        tp_set = await self.exchange.set_take_profit(
+                            symbol=symbol,
+                            price=take_profit,
+                            quantity=0  # 0表示全仓止盈
                         )
+
+                        if tp_set:
+                            logger.info(
+                                f"✅ 止盈单设置成功: {symbol} "
+                                f"开仓@{order_result.price:.4f} → "
+                                f"止盈@{take_profit:.4f} (全仓)"
+                            )
+                        else:
+                            logger.warning(f"⚠️ 止盈单设置失败: {symbol}")
                     else:
-                        logger.warning(
-                            f"⚠️ 50%%止盈单设置失败: {symbol} "
-                        )
+                        logger.info("⏸️ AI未提供止盈价格，跳过止盈设置")
                 except Exception as e:
                     logger.warning(f"⚠️ 设置止盈失败: {e}，开仓流程继续")
 
@@ -404,63 +336,52 @@ class LiveExecutor(BaseExecutor):
                     execution_time=datetime.now()
                 )
 
-            # 2. 设置初始止损（杠杆后-5%）和50%止盈单（杠杆后+5%）
+            # 2. 设置止损和止盈（使用AI提供的价格）
             sl_order_id = None
             tp_order_id = None
             if order_result.price:
                 try:
-                    # 2.1 设置初始止损（覆盖全部仓位）
-                    stop_loss_price = self._calculate_initial_stop_loss(
-                        entry_price=order_result.price,
-                        position_side="short",
-                        leverage=leverage
-                    )
-
-                    sl_set = await self.exchange.set_stop_loss(
-                        symbol=symbol,
-                        price=stop_loss_price,
-                        quantity=0  # 0表示自动适配整个持仓
-                    )
-
-                    if sl_set:
-                        logger.info(
-                            f"✅ 初始止损设置成功: {symbol} "
-                            f"开仓@{order_result.price:.4f} → "
-                            f"止损@{stop_loss_price:.4f} (-5%/{leverage}x杠杆)"
+                    # 2.1 设置止损（如果AI提供了止损价格）
+                    if stop_loss:
+                        sl_set = await self.exchange.set_stop_loss(
+                            symbol=symbol,
+                            price=stop_loss,
+                            quantity=0  # 0表示自动适配整个持仓
                         )
+
+                        if sl_set:
+                            logger.info(
+                                f"✅ 止损设置成功: {symbol} "
+                                f"开仓@{order_result.price:.4f} → "
+                                f"止损@{stop_loss:.4f}"
+                            )
+                        else:
+                            logger.warning(f"⚠️ 止损设置失败: {symbol}")
                     else:
-                        logger.warning(
-                            f"⚠️ 初始止损设置失败: {symbol} "
-                            f"（将依赖定时止损系统兜底）"
-                        )
+                        logger.info("⏸️ AI未提供止损价格，跳过止损设置")
+
                 except Exception as e:
-                    logger.warning(f"⚠️ 设置初始止损失败: {e}，开仓流程继续")
+                    logger.warning(f"⚠️ 设置止损失败: {e}，开仓流程继续")
 
                 try:
-                    # 2.2 设置50%止盈单
-                    take_profit_price = self._calculate_take_profit(
-                        entry_price=order_result.price,
-                        position_side="short",
-                        leverage=leverage
-                    )
-
-                    tp_set = await self.exchange.set_take_profit(
-                        symbol=symbol,
-                        price=take_profit_price,
-                        quantity=quantity * 0.5  # 50%仓位
-                    )
-
-                    if tp_set:
-                        logger.info(
-                            f"✅ 50%%止盈单设置成功: {symbol} "
-                            f"开仓@{order_result.price:.4f} → "
-                            f"止盈@{take_profit_price:.4f} (+5%/{leverage}x杠杆, "
-                            f"平仓{quantity * 0.5:.4f}个)"
+                    # 2.2 设置止盈（如果AI提供了止盈价格）
+                    if take_profit:
+                        tp_set = await self.exchange.set_take_profit(
+                            symbol=symbol,
+                            price=take_profit,
+                            quantity=0  # 0表示全仓止盈
                         )
+
+                        if tp_set:
+                            logger.info(
+                                f"✅ 止盈单设置成功: {symbol} "
+                                f"开仓@{order_result.price:.4f} → "
+                                f"止盈@{take_profit:.4f} (全仓)"
+                            )
+                        else:
+                            logger.warning(f"⚠️ 止盈单设置失败: {symbol}")
                     else:
-                        logger.warning(
-                            f"⚠️ 50%%止盈单设置失败: {symbol} "
-                        )
+                        logger.info("⏸️ AI未提供止盈价格，跳过止盈设置")
                 except Exception as e:
                     logger.warning(f"⚠️ 设置止盈失败: {e}，开仓流程继续")
 
@@ -562,7 +483,7 @@ class LiveExecutor(BaseExecutor):
                     result = await db.execute(
                         select(Trade).where(
                             Trade.trader_id == trader_id,
-                            Trade.symbol == symbol.replace("USDT", ""),  # 移除USDT后缀
+                            Trade.symbol == symbol,  # 使用完整的 symbol
                             Trade.side == "long",
                             Trade.exit_price.is_(None)  # 未平仓
                         ).order_by(Trade.entry_time.desc()).limit(1)
@@ -570,31 +491,45 @@ class LiveExecutor(BaseExecutor):
                     trade = result.scalars().first()
 
                     if trade:
-                        # 计算盈亏
-                        entry_price = trade.entry_price
-                        exit_price = order_result.price
-                        leverage = trade.leverage
+                        # 检查必要字段是否完整
+                        if (trade.entry_price is not None and
+                            order_result.price is not None and
+                            trade.leverage is not None and
+                            trade.quantity is not None):
 
-                        # 多头盈亏计算
-                        price_change_pct = ((exit_price - entry_price) / entry_price) * 100
-                        pnl_pct = price_change_pct * leverage
-                        pnl = (pnl_pct / 100) * (trade.quantity * entry_price)
+                            # 计算盈亏
+                            entry_price = trade.entry_price
+                            exit_price = order_result.price
+                            leverage = trade.leverage
 
-                        # 更新Trade记录
-                        trade.exit_price = exit_price
-                        trade.exit_time = datetime.utcnow()
-                        trade.exit_reason = "manual"  # 主动平仓
-                        trade.pnl = pnl
-                        trade.pnl_pct = pnl_pct
+                            # 多头盈亏计算
+                            price_change_pct = ((exit_price - entry_price) / entry_price) * 100
+                            pnl_pct = price_change_pct * leverage
+                            pnl = (pnl_pct / 100) * (trade.quantity * entry_price)
 
-                        await db.commit()
-                        await db.refresh(trade)
+                            # 更新Trade记录
+                            trade.exit_price = exit_price
+                            trade.exit_time = datetime.utcnow()
+                            trade.exit_reason = "manual"  # 主动平仓
+                            trade.pnl = pnl
+                            trade.pnl_pct = pnl_pct
 
-                        logger.info(
-                            f"Trade记录已更新: {trade.id} - {symbol} long "
-                            f"entry=${entry_price:.2f} exit=${exit_price:.2f} "
-                            f"PnL=${pnl:.2f} ({pnl_pct:+.2f}%)"
-                        )
+                            await db.commit()
+                            await db.refresh(trade)
+
+                            logger.info(
+                                f"Trade记录已更新: {trade.id} - {symbol} long "
+                                f"entry=${entry_price:.2f} exit=${exit_price:.2f} "
+                                f"PnL=${pnl:.2f} ({pnl_pct:+.2f}%)"
+                            )
+                        else:
+                            logger.warning(
+                                f"Trade 记录数据不完整，无法计算盈亏: {trade.id} "
+                                f"entry_price={trade.entry_price}, "
+                                f"exit_price={order_result.price}, "
+                                f"leverage={trade.leverage}, "
+                                f"quantity={trade.quantity}"
+                            )
                     else:
                         logger.warning(f"未找到对应的Trade记录: {symbol} long")
 
@@ -667,7 +602,7 @@ class LiveExecutor(BaseExecutor):
                     result = await db.execute(
                         select(Trade).where(
                             Trade.trader_id == trader_id,
-                            Trade.symbol == symbol.replace("USDT", ""),  # 移除USDT后缀
+                            Trade.symbol == symbol,  # 使用完整的 symbol
                             Trade.side == "short",
                             Trade.exit_price.is_(None)  # 未平仓
                         ).order_by(Trade.entry_time.desc()).limit(1)
@@ -675,31 +610,45 @@ class LiveExecutor(BaseExecutor):
                     trade = result.scalars().first()
 
                     if trade:
-                        # 计算盈亏
-                        entry_price = trade.entry_price
-                        exit_price = order_result.price
-                        leverage = trade.leverage
+                        # 检查必要字段是否完整
+                        if (trade.entry_price is not None and
+                            order_result.price is not None and
+                            trade.leverage is not None and
+                            trade.quantity is not None):
 
-                        # 空头盈亏计算（注意：与多头相反）
-                        price_change_pct = ((entry_price - exit_price) / entry_price) * 100
-                        pnl_pct = price_change_pct * leverage
-                        pnl = (pnl_pct / 100) * (trade.quantity * entry_price)
+                            # 计算盈亏
+                            entry_price = trade.entry_price
+                            exit_price = order_result.price
+                            leverage = trade.leverage
 
-                        # 更新Trade记录
-                        trade.exit_price = exit_price
-                        trade.exit_time = datetime.utcnow()
-                        trade.exit_reason = "manual"  # 主动平仓
-                        trade.pnl = pnl
-                        trade.pnl_pct = pnl_pct
+                            # 空头盈亏计算（注意：与多头相反）
+                            price_change_pct = ((entry_price - exit_price) / entry_price) * 100
+                            pnl_pct = price_change_pct * leverage
+                            pnl = (pnl_pct / 100) * (trade.quantity * entry_price)
 
-                        await db.commit()
-                        await db.refresh(trade)
+                            # 更新Trade记录
+                            trade.exit_price = exit_price
+                            trade.exit_time = datetime.utcnow()
+                            trade.exit_reason = "manual"  # 主动平仓
+                            trade.pnl = pnl
+                            trade.pnl_pct = pnl_pct
 
-                        logger.info(
-                            f"Trade记录已更新: {trade.id} - {symbol} short "
-                            f"entry=${entry_price:.2f} exit=${exit_price:.2f} "
-                            f"PnL=${pnl:.2f} ({pnl_pct:+.2f}%)"
-                        )
+                            await db.commit()
+                            await db.refresh(trade)
+
+                            logger.info(
+                                f"Trade记录已更新: {trade.id} - {symbol} short "
+                                f"entry=${entry_price:.2f} exit=${exit_price:.2f} "
+                                f"PnL=${pnl:.2f} ({pnl_pct:+.2f}%)"
+                            )
+                        else:
+                            logger.warning(
+                                f"Trade 记录数据不完整，无法计算盈亏: {trade.id} "
+                                f"entry_price={trade.entry_price}, "
+                                f"exit_price={order_result.price}, "
+                                f"leverage={trade.leverage}, "
+                                f"quantity={trade.quantity}"
+                            )
                     else:
                         logger.warning(f"未找到对应的Trade记录: {symbol} short")
 

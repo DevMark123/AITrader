@@ -243,6 +243,14 @@ class TraderWorkerManager:
                 # 自动递增周期号
                 new_cycle_number = max_cycle + 1
 
+                # 判断决策状态
+                if result.get("skipped"):
+                    status = "skipped"
+                elif result.get("success"):
+                    status = "executed"
+                else:
+                    status = "failed"
+
                 # 创建决策记录
                 decision = DecisionModel(
                     id=str(uuid4()),
@@ -253,7 +261,7 @@ class TraderWorkerManager:
                     decisions=json.dumps(result.get("decisions", []), ensure_ascii=False),
                     raw_response=result.get("raw_response", ""),
                     executed_count=result.get("executed_count", 0),
-                    status="executed" if result.get("success") else "failed",
+                    status=status,
                     error_message=result.get("error")
                 )
 

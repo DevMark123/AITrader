@@ -7,7 +7,6 @@ from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR
 import asyncio
 
-from app.tasks.stop_loss_monitor import create_stop_loss_monitor_task
 from app.utils.logger import logger
 
 
@@ -109,56 +108,6 @@ class TaskScheduler:
         )
 
         logger.info(f"添加交易器任务: {job_id}, 间隔: {interval_seconds}秒")
-
-        return job_id
-
-    def add_stop_loss_monitor_task(
-        self,
-        trader_id: str,
-        exchange,
-        interval_seconds: int = 120,  # 默认2分钟，更快响应价格变化
-        job_id: Optional[str] = None
-    ) -> str:
-        """为交易器添加止损监控任务。
-
-        Args:
-            trader_id: 交易器ID
-            exchange: 交易所实例
-            interval_seconds: 执行间隔(秒)，默认120秒(2分钟)
-            job_id: 任务ID，不指定则自动生成
-
-        Returns:
-            任务ID
-        """
-        if job_id is None:
-            job_id = f"stoploss_monitor_{trader_id}"
-
-        # 直接定义任务函数（避免多层嵌套）
-        async def stop_loss_task():
-            """执行止损监控任务。"""
-            try:
-                logger.info(f"[{trader_id}] 止损监控任务开始执行")
-
-                # 直接创建监控器并执行
-                from app.tasks.stop_loss_monitor import StopLossMonitor
-                monitor = StopLossMonitor(exchange, trader_id)
-                result = await monitor.update_all_stop_losses()
-
-                logger.info(f"[{trader_id}] 止损监控任务完成: "
-                           f"成功={result['updated']}/{result['total_positions']}")
-            except Exception as e:
-                logger.error(f"[{trader_id}] 止损监控任务执行失败: {e}", exc_info=True)
-
-        # 添加定时任务
-        self.scheduler.add_job(
-            stop_loss_task,
-            trigger=IntervalTrigger(seconds=interval_seconds),
-            id=job_id,
-            name=f"Stop Loss Monitor: {trader_id}",
-            replace_existing=True
-        )
-
-        logger.info(f"添加止损监控任务: {job_id}, 间隔: {interval_seconds}秒")
 
         return job_id
 
@@ -420,6 +369,62 @@ class TaskScheduler:
         )
 
         logger.info(f"添加性能快照循环任务: {job_id}, 间隔: {interval_seconds}秒")
+
+        return job_id
+
+    def add_hyperliquid_trade_sync_task(
+        self,
+        user_id: str,
+        trader_id: str,
+        private_key: str,
+        interval_minutes: int = 10,
+        testnet: bool = False
+    ) -> str:
+        """注册 Hyperliquid 交易数据同步定时任务。
+
+        Args:
+            user_id: 用户ID
+            trader_id: 交易器ID
+            private_key: Hyperliquid 私钥
+            interval_minutes: 同步间隔（分钟），默认10分钟
+            testnet: 是否使用测试网
+
+        Returns:
+            任务ID
+        """
+        job_id = f"hl_trade_sync_{trader_id}"
+
+        async def sync_task():
+            """执行交易同步任务。"""
+            try:
+                from app.tasks.trade_sync_task import sync_hyperliquid_trades_task
+
+                result = await sync_hyperliquid_trades_task(
+                    user_id=user_id,
+                    trader_id=trader_id,
+                    private_key=private_key,
+                    testnet=testnet
+                )
+
+                logger.info(
+                    f"Hyperliquid 交易同步完成: trader_id={trader_id}, "
+                    f"新增={result['new']}, 更新={result['updated']}, "
+                    f"跳过={result['skipped']} 条未平仓"
+                )
+            except Exception as e:
+                logger.error(f"Hyperliquid 交易同步失败: trader_id={trader_id}, {e}")
+
+        # 添加定时任务
+        self.scheduler.add_job(
+            sync_task,
+            trigger=IntervalTrigger(minutes=interval_minutes),
+            id=job_id,
+            name=f"Hyperliquid Trade Sync - {trader_id}",
+            replace_existing=True,
+            max_instances=1  # 防止重复执行
+        )
+
+        logger.info(f"添加 Hyperliquid 交易同步任务: {job_id}, 间隔: {interval_minutes}分钟")
 
         return job_id
 

@@ -9,7 +9,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 
 from app.models.database import Trade, Trader, PerformanceSnapshot
-from app.core.performance import PerformanceAnalyzer
+from app.core.performance import PerformanceAnalyzer, Trade as PerfTrade
 from app.utils.logger import logger
 
 
@@ -73,8 +73,28 @@ async def record_performance_snapshot(
 
         if len(trades) > 0:
             try:
-                analyzer = PerformanceAnalyzer(trades, trader.initial_balance)
-                metrics = analyzer.get_performance_metrics()
+                # 将数据库 Trade 转换为 performance.Trade dataclass
+                perf_trades = [
+                    PerfTrade(
+                        symbol=t.symbol,
+                        side=t.side,
+                        entry_price=float(t.entry_price),
+                        exit_price=float(t.exit_price) if t.exit_price else None,
+                        entry_time=t.entry_time,
+                        exit_time=t.exit_time,
+                        quantity=float(t.quantity),
+                        pnl=float(t.pnl) if t.pnl is not None else None,
+                        pnl_pct=float(t.pnl_pct) if t.pnl_pct is not None else None,
+                        leverage=t.leverage,
+                    )
+                    for t in trades
+                ]
+
+                analyzer = PerformanceAnalyzer()
+                metrics = analyzer.calculate_metrics(
+                    trades=perf_trades,
+                    account_equity=float(trader.initial_balance)
+                )
 
                 sharpe_ratio = metrics.sharpe_ratio
                 win_rate = metrics.win_rate
@@ -89,6 +109,8 @@ async def record_performance_snapshot(
                 }
             except Exception as e:
                 logger.error(f"计算性能指标失败: {e}")
+                import traceback
+                logger.error(traceback.format_exc())
 
         # 6. 创建快照记录
         snapshot = PerformanceSnapshot(

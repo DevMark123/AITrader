@@ -6,7 +6,7 @@ NoFX AI Trading System 数据库 CRUD 操作。
 
 import logging
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 from uuid import uuid4
 
 import bcrypt
@@ -14,7 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.database import AIModel, Exchange, SystemConfig, Trader, User
+from app.models.database import AIModel, Exchange, SystemConfig, Trader, Trade, User
 from app.models.schemas import (
     AIModelCreate,
     AIModelUpdate,
@@ -788,3 +788,385 @@ async def cleanup_running_traders_on_startup():
             logger.error(f"清理交易员状态失败: {e}")
         finally:
             break
+
+
+# ============================================================================
+# Trade CRUD
+# ============================================================================
+
+
+async def create_trade_from_fill(
+    db: AsyncSession,
+    trade_data: dict,
+    user_id: str,
+    trader_id: str
+) -> Trade:
+    """从成交数据创建 Trade 记录。
+
+    Args:
+        db: 数据库会话
+        trade_data: 交易数据字典（来自交易所 API）
+        user_id: 用户ID
+        trader_id: 交易员ID
+
+    Returns:
+        Trade: 创建的交易记录
+    """
+    from datetime import datetime
+
+    trade = Trade(
+        id=trade_data.get('id', str(uuid4())),
+        trader_id=trader_id,
+        user_id=user_id,
+        symbol=trade_data['symbol'],
+        side=trade_data['side'],
+        entry_price=trade_data['entry_price'],
+        entry_time=datetime.fromisoformat(trade_data['entry_time']) if isinstance(trade_data['entry_time'], str) else trade_data['entry_time'],
+        quantity=trade_data['quantity'],
+        leverage=trade_data.get('leverage', 1),
+        exit_price=trade_data.get('exit_price'),
+        exit_time=datetime.fromisoformat(trade_data['exit_time']) if isinstance(trade_data.get('exit_time'), str) else trade_data.get('exit_time'),
+        exit_reason=trade_data.get('exit_reason'),
+        pnl=trade_data.get('pnl'),
+        pnl_pct=trade_data.get('pnl_pct'),
+        commission=trade_data.get('commission', 0),
+    )
+
+    db.add(trade)
+    await db.commit()
+    await db.refresh(trade)
+
+    logger.info(f"Trade created: {trade.id} - {trade.symbol} {trade.side}")
+    return trade
+
+
+async def bulk_upsert_trades(
+    db: AsyncSession,
+    trades: List[dict],
+    user_id: str,
+    trader_id: str
+) -> dict:
+    """批量插入或更新交易记录。
+
+    去重策略：基于 (user_id, symbol, entry_time, entry_price, quantity, side)
+
+    Args:
+        db: 数据库会话
+        trades: 交易数据列表
+        user_id: 用户ID
+        trader_id: 交易员ID
+
+    Returns:
+        dict: 统计信息 {new, updated, total}
+    """
+    from datetime import datetime
+    from sqlalchemy import insert
+
+    new_count = 0
+    updated_count = 0
+
+    for trade_data in trades:
+        # 检查是否已存在
+        result = await db.execute(
+            select(Trade).where(
+                Trade.user_id == user_id,
+                Trade.symbol == trade_data['symbol'],
+                Trade.entry_time == datetime.fromisoformat(trade_data['entry_time']) if isinstance(trade_data['entry_time'], str) else trade_data['entry_time'],
+                Trade.entry_price == trade_data['entry_price'],
+                Trade.quantity == trade_data['quantity'],
+                Trade.side == trade_data['side']
+            )
+        )
+        existing = result.scalar_one_or_none()
+
+        if existing:
+            # 更新现有记录
+            existing.exit_price = trade_data.get('exit_price')
+            existing.exit_time = datetime.fromisoformat(trade_data['exit_time']) if isinstance(trade_data.get('exit_time'), str) else trade_data.get('exit_time')
+            existing.exit_reason = trade_data.get('exit_reason')
+            existing.pnl = trade_data.get('pnl')
+            existing.pnl_pct = trade_data.get('pnl_pct')
+            existing.commission = trade_data.get('commission', 0)
+            existing.updated_at = datetime.now()
+            updated_count += 1
+        else:
+            # 创建新记录
+            await create_trade_from_fill(db, trade_data, user_id, trader_id)
+            new_count += 1
+
+    await db.commit()
+
+    logger.info(f"Trades bulk upsert: {new_count} new, {updated_count} updated")
+
+    return {
+        'new': new_count,
+        'updated': updated_count,
+        'total': len(trades)
+    }
+
+
+async def bulk_upsert_trades_optimized(
+    db: AsyncSession,
+    trades: List[dict],
+    user_id: str,
+    trader_id: str
+) -> Dict[str, int]:
+    """批量插入或更新交易记录（优化版 - SQLite兼容）。
+
+    使用批量删除+批量插入策略，避免 N+1 查询问题。
+    适用于 SQLite 和其他不支持 ON CONFLICT 的数据库。
+
+    去重策略：基于 (user_id, symbol, entry_time, entry_price, quantity, side)
+
+    Args:
+        db: 数据库会话
+        trades: 交易数据列表
+        user_id: 用户ID
+        trader_id: 交易员ID
+
+    Returns:
+        统计信息 {new, updated, total}
+    """
+    from datetime import datetime
+    from sqlalchemy import delete, or_, and_
+
+    if not trades:
+        return {"new": 0, "updated": 0, "total": 0}
+
+    # 准备数据
+    values = []
+    for trade_data in trades:
+        entry_time = trade_data.get('entry_time')
+        if isinstance(entry_time, str):
+            entry_time = datetime.fromisoformat(entry_time)
+
+        exit_time = trade_data.get('exit_time')
+        if exit_time and isinstance(exit_time, str):
+            exit_time = datetime.fromisoformat(exit_time)
+
+        values.append({
+            "id": trade_data.get("id"),
+            "user_id": user_id,
+            "trader_id": trader_id,
+            "symbol": trade_data.get("symbol"),
+            "side": trade_data.get("side"),
+            "entry_price": trade_data.get("entry_price"),
+            "entry_time": entry_time,
+            "exit_price": trade_data.get("exit_price"),
+            "exit_time": exit_time,
+            "quantity": trade_data.get("quantity"),
+            "leverage": trade_data.get("leverage", 1),
+            "pnl": trade_data.get("pnl"),
+            "pnl_pct": trade_data.get("pnl_pct"),
+            "commission": trade_data.get("commission", 0),
+            "exit_reason": trade_data.get("exit_reason"),
+        })
+
+    # 批量删除已存在的记录（一次性操作）
+    # 构建删除条件
+    delete_conditions = []
+    for trade_data in trades:
+        entry_time = trade_data.get('entry_time')
+        if isinstance(entry_time, str):
+            entry_time = datetime.fromisoformat(entry_time)
+
+        delete_conditions.append(and_(
+            Trade.user_id == user_id,
+            Trade.symbol == trade_data.get("symbol"),
+            Trade.entry_time == entry_time,
+            Trade.entry_price == trade_data.get("entry_price"),
+            Trade.quantity == trade_data.get("quantity"),
+            Trade.side == trade_data.get("side")
+        ))
+
+    if delete_conditions:
+        # 使用 OR 连接所有删除条件（一次性删除）
+        delete_stmt = delete(Trade).where(or_(*delete_conditions))
+        await db.execute(delete_stmt)
+
+    # 批量插入新记录（一次性操作）
+    db.add_all([Trade(**value) for value in values])
+    await db.commit()
+
+    logger.info(f"Trades bulk upsert (optimized): {len(trades)} processed")
+
+    return {"new": len(trades), "updated": 0, "total": len(trades)}
+
+
+async def get_user_trades_with_filters(
+    db: AsyncSession,
+    user_id: str,
+    trader_id: str = None,
+    symbol: str = None,
+    start_time: datetime = None,
+    end_time: datetime = None,
+    exit_reason: str = None,
+    limit: int = 100
+) -> List[Trade]:
+    """查询用户交易记录（支持多种筛选）。
+
+    Args:
+        db: 数据库会话
+        user_id: 用户ID
+        trader_id: 可选，交易员ID
+        symbol: 可选，交易对筛选
+        start_time: 可选，开始时间
+        end_time: 可选，结束时间
+        exit_reason: 可选，平仓原因筛选
+        limit: 返回记录数量限制
+
+    Returns:
+        List[Trade]: 交易记录列表
+    """
+    query = select(Trade).where(Trade.user_id == user_id)
+
+    # 添加筛选条件
+    if trader_id:
+        query = query.where(Trade.trader_id == trader_id)
+
+    if symbol:
+        query = query.where(Trade.symbol == symbol)
+
+    if start_time:
+        query = query.where(Trade.entry_time >= start_time)
+
+    if end_time:
+        query = query.where(Trade.entry_time <= end_time)
+
+    if exit_reason:
+        query = query.where(Trade.exit_reason == exit_reason)
+
+    # 排序和限制
+    query = query.order_by(Trade.entry_time.desc()).limit(limit)
+
+    result = await db.execute(query)
+    return list(result.scalars().all())
+
+
+async def get_recent_trades_for_prompt(
+    db: AsyncSession,
+    user_id: str,
+    trader_id: str,
+    limit: int = 5
+) -> List[dict]:
+    """获取最近的交易记录用于AI提示词。
+
+    只返回已平仓的交易记录，用于AI决策参考。
+
+    Args:
+        db: 数据库会话
+        user_id: 用户ID
+        trader_id: 交易员ID
+        limit: 返回记录数量（默认5条）
+
+    Returns:
+        List[dict]: 交易记录字典列表，包含关键字段
+        [
+            {
+                "symbol": "BTCUSDC",
+                "side": "long",
+                "entry_price": 50000.0,
+                "exit_price": 51500.0,
+                "pnl": 150.0,
+                "pnl_pct": 3.0,
+                "exit_reason": "take_profit",
+                "entry_time": datetime,
+                "exit_time": datetime
+            },
+            ...
+        ]
+    """
+    # 只查询已平仓的交易（exit_time IS NOT NULL）
+    query = select(Trade).where(
+        Trade.user_id == user_id,
+        Trade.trader_id == trader_id,
+        Trade.exit_time.isnot(None)
+    ).order_by(
+        Trade.exit_time.desc()
+    ).limit(limit)
+
+    result = await db.execute(query)
+    trades = result.scalars().all()
+
+    # 转换为简化字典
+    simplified_trades = []
+    for trade in trades:
+        simplified_trades.append({
+            "symbol": trade.symbol,
+            "side": trade.side,
+            "entry_price": trade.entry_price,
+            "exit_price": trade.exit_price,
+            "pnl": trade.pnl,
+            "pnl_pct": trade.pnl_pct,
+            "exit_reason": trade.exit_reason,
+            "entry_time": trade.entry_time,
+            "exit_time": trade.exit_time
+        })
+
+    return simplified_trades
+
+
+async def get_trade_by_order_id(
+    db: AsyncSession,
+    order_id: str,
+    user_id: str
+) -> Optional[Trade]:
+    """根据订单ID查找交易记录。
+
+    Args:
+        db: 数据库会话
+        order_id: 订单ID
+        user_id: 用户ID
+
+    Returns:
+        Trade | None: 交易记录或None
+    """
+    # 注意：当前 Trade 模型没有存储 order_id 字段
+    # 如果需要此功能，应该在 Trade 模型中添加 entry_order_id 和 exit_order_id 字段
+    # 这里返回 None 作为占位符
+    logger.warning(f"get_trade_by_order_id not implemented: order_id={order_id}")
+    return None
+
+
+async def get_hyperliquid_config_for_user(
+    db: AsyncSession,
+    user_id: str
+) -> Optional[dict]:
+    """获取用户的 Hyperliquid 配置。
+
+    Args:
+        db: 数据库会话
+        user_id: 用户ID
+
+    Returns:
+        配置字典 {"private_key": str, "testnet": bool} 或 None
+    """
+    from app.models.database import Exchange
+
+    result = await db.execute(
+        select(Exchange).where(
+            Exchange.user_id == user_id,
+            Exchange.type == "hyperliquid",
+            Exchange.enabled == True
+        )
+    )
+    exchange = result.scalar_one_or_none()
+
+    if not exchange:
+        logger.warning(f"用户 {user_id} 未配置 Hyperliquid 交易所")
+        return None
+
+    if not exchange.hyperliquid_wallet_addr:
+        logger.warning(f"用户 {user_id} 的 Hyperliquid 配置缺少钱包地址")
+        return None
+
+    # Hyperliquid 的私钥存储在 secret_key 字段中
+    private_key = exchange.secret_key
+    if not private_key:
+        logger.warning(f"用户 {user_id} 的 Hyperliquid 配置缺少私钥")
+        return None
+
+    return {
+        "private_key": private_key,
+        "testnet": exchange.testnet or False
+    }

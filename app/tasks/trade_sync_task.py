@@ -5,13 +5,14 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List
 
 from app.database import async_session_maker
 from app.exchanges.hyperliquid_sdk import HyperliquidSDK
-from app.services.crud import bulk_upsert_trades
+from app.services.crud import bulk_upsert_trades_optimized
 from app.services.trade_pairing import TradePairingEngine
+from app.config import settings
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -20,14 +21,16 @@ logger = logging.getLogger(__name__)
 async def fetch_fills_from_hyperliquid(
     address: str,
     private_key: str,
-    testnet: bool = False
+    testnet: bool = False,
+    hours: int = 12
 ) -> List[dict]:
-    """从 Hyperliquid 获取用户成交数据。
+    """从 Hyperliquid 获取用户成交数据（时间范围过滤）。
 
     Args:
         address: 钱包地址
         private_key: 私钥
         testnet: 是否使用测试网
+        hours: 获取最近N小时的数据（默认12小时）
 
     Returns:
         成交记录列表
@@ -41,9 +44,17 @@ async def fetch_fills_from_hyperliquid(
         sdk = HyperliquidSDK(config)
         await sdk.connect()
 
-        # 获取成交数据
-        fills = sdk.info.user_fills(address=address)
-        logger.info(f"从 Hyperliquid 获取到 {len(fills)} 条成交记录")
+        # 计算时间范围（毫秒时间戳）
+        end_time = int(datetime.now().timestamp() * 1000)
+        start_time = int((datetime.now() - timedelta(hours=hours)).timestamp() * 1000)
+
+        # 使用 user_fills_by_time 获取指定时间范围的数据
+        fills = sdk.info.user_fills_by_time(
+            address=address,
+            start_time=start_time,
+            end_time=end_time
+        )
+        logger.info(f"从 Hyperliquid 获取到 {len(fills)} 条成交记录（最近{hours}小时）")
 
         await sdk.disconnect()
         return fills
@@ -90,7 +101,7 @@ async def sync_hyperliquid_trades_task(
         account = Account.from_key(private_key)
         address = account.address
 
-        fills = await fetch_fills_from_hyperliquid(address, private_key, testnet)
+        fills = await fetch_fills_from_hyperliquid(address, private_key, testnet, hours=settings.SYNC_TIME_WINDOW_HOURS)
 
         if not fills:
             logger.warning("未获取到成交数据，跳过同步")
@@ -137,16 +148,15 @@ async def sync_hyperliquid_trades_task(
             logger.info("没有已平仓的交易，跳过数据库写入")
             return {"new": 0, "updated": 0, "skipped": skipped_count, "total": len(all_trades)}
 
-        # 5. 批量写入数据库
+        # 5. 批量写入数据库（使用优化版本）
         async with async_session_maker() as db:
             try:
-                result = await bulk_upsert_trades(
+                result = await bulk_upsert_trades_optimized(
                     db,
                     completed_trades,
                     user_id,
                     trader_id
                 )
-                await db.commit()
 
                 logger.info(
                     f"交易同步成功: "

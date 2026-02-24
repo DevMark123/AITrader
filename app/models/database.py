@@ -399,7 +399,7 @@ class Decision(Base):
 
     # 执行状态
     executed_count = Column(Integer, nullable=False, default=0)
-    status = Column(String(20), nullable=False, default="pending")  # pending, executed, failed
+    status = Column(String(20), nullable=False, default="pending")  # pending, executed, failed, skipped
     error_message = Column(Text, nullable=True)
 
     # 时间戳

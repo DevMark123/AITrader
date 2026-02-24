@@ -90,9 +90,9 @@ class PositionCycle:
             'symbol': self.symbol,
             'side': self.side,
             'entry_price': self.entry_price,
-            'entry_time': self.entry_time,
+            'entry_time': self.entry_time.isoformat() if self.entry_time else None,
             'exit_price': self.exit_price if self.exits else None,
-            'exit_time': self.exit_time if self.exits else None,
+            'exit_time': self.exit_time.isoformat() if self.exit_time else None,
             'quantity': self.total_quantity,
             'leverage': self.leverage,
             'pnl': self.pnl,
@@ -330,6 +330,24 @@ class PositionCycleBuilder:
         # 降级: 使用 sz 符号判断
         sz = float(fill.get('sz', 0))
         return 'long' if sz > 0 else 'short'
+
+    @staticmethod
+    def _convert_timestamp(timestamp: int) -> Optional[datetime]:
+        """转换时间戳(秒或毫秒)。
+
+        Args:
+            timestamp: 时间戳
+
+        Returns:
+            datetime对象或None
+        """
+        if not timestamp:
+            return None
+
+        if timestamp > 10000000000:
+            return datetime.fromtimestamp(timestamp / 1000)
+        else:
+            return datetime.fromtimestamp(timestamp)
 
 
 class TradePairingEngine:

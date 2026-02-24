@@ -167,6 +167,9 @@ class Settings(BaseSettings):
     TRAILING_STOP_MIN_UPDATE_PCT: float = Field(default=0.001, ge=0.0001, le=0.01)  # 最小更新幅度（如0.1%）
     TRAILING_STOP_CHECK_INTERVAL: int = Field(default=120, ge=30, le=600)  # 追踪止损监控周期（秒，如120秒=2分钟）
 
+    # 同步时间范围（小时）
+    SYNC_TIME_WINDOW_HOURS: int = Field(default=12, ge=1, le=168)  # 1小时到7天
+
     # 动态止损功能开关（设为false时，AI必须提供止损/止盈价格）
     ENABLE_DYNAMIC_STOP_LOSS: bool = False
 

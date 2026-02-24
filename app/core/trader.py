@@ -209,12 +209,24 @@ class Trader:
                     f"持仓已满 ({current_position_count}/{max_positions})，"
                     f"跳过AI决策以节省API费用"
                 )
-                # 仍然需要执行自动止损检查（平仓操作）
-                logger.info("持仓满时仅执行自动止损检查，跳过AI决策")
-                # TODO: 调用止损系统的平仓逻辑（如果有的话）
-                # 跳过AI决策，直接结束本轮
+
+                # 递增周期计数
+                self.status.cycle_count += 1
                 self.status.last_cycle_time = datetime.now()
-                return
+
+                # 返回完整的result字典（skipped状态）
+                result.update({
+                    "success": True,
+                    "decisions": [],
+                    "raw_response": f"持仓已满({current_position_count}/{max_positions})，跳过AI决策",
+                    "executed_count": 0,
+                    "decisions_made": 0,
+                    "end_time": datetime.now(),
+                    "duration_seconds": (datetime.now() - cycle_start).total_seconds(),
+                    "skipped": True,
+                    "skip_reason": "position_limit"
+                })
+                return result
 
             logger.info(f"当前持仓: {current_position_count}/{max_positions}，继续AI决策")
 
@@ -258,6 +270,10 @@ class Trader:
 
             # 4. 执行交易决策
             executed_count = await self._execute_decisions(decision_result.decisions)
+
+            # 4.5. 执行交易后，触发历史持仓同步（仅Hyperliquid）
+            # 这样可以确保每次AI决策执行后，都会同步最新的历史交易记录
+            await self._sync_history_after_decision()
 
             # 5. 更新状态
             self.status.cycle_count += 1
@@ -408,6 +424,28 @@ class Trader:
             "total_pnl": total_pnl
         }
 
+        # 【新增】获取最近交易记录（用于AI参考）
+        recent_trades = []
+        try:
+            from app.services.crud import get_recent_trades_for_prompt
+            from app.database import get_db
+
+            db_gen = get_db()
+            db = await db_gen.__anext__()
+            try:
+                recent_trades = await get_recent_trades_for_prompt(
+                    db=db,
+                    user_id=self.user_id,
+                    trader_id=self.config.trader_id,
+                    limit=5
+                )
+                logger.info(f"获取到最近{len(recent_trades)}条交易记录")
+            finally:
+                await db.close()
+        except Exception as e:
+            logger.warning(f"获取历史交易记录失败: {e}，继续执行（历史交易为空）")
+            recent_trades = []
+
         context = {
             "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "call_count": self.status.cycle_count,
@@ -417,6 +455,7 @@ class Trader:
             "market_data": market_data,
             "candidate_coins": candidate_coins,
             "performance": performance,
+            "recent_trades": recent_trades,  # 【新增】历史交易记录
             "exchange": "hyperliquid"  # 标记数据源
         }
 
@@ -520,6 +559,28 @@ class Trader:
                 "total_pnl": total_pnl
             }
 
+            # 【新增】获取最近交易记录（用于AI参考）
+            recent_trades = []
+            try:
+                from app.services.crud import get_recent_trades_for_prompt
+                from app.database import get_db
+
+                db_gen = get_db()
+                db = await db_gen.__anext__()
+                try:
+                    recent_trades = await get_recent_trades_for_prompt(
+                        db=db,
+                        user_id=self.user_id,
+                        trader_id=self.config.trader_id,
+                        limit=5
+                    )
+                    logger.info(f"获取到最近{len(recent_trades)}条交易记录")
+                finally:
+                    await db.close()
+            except Exception as e:
+                logger.warning(f"获取历史交易记录失败: {e}，继续执行（历史交易为空）")
+                recent_trades = []
+
             context = {
                 "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "call_count": self.status.cycle_count,
@@ -529,6 +590,7 @@ class Trader:
                 "market_data": market_data,
                 "candidate_coins": candidate_coins,
                 "performance": performance,
+                "recent_trades": recent_trades,  # 【新增】历史交易记录
                 "exchange": "binance"  # 标记数据源
             }
 
@@ -600,6 +662,35 @@ class Trader:
                         logger.info(f"跳过{decision.action}操作: {decision.symbol}")
                         continue
 
+                    # 平仓操作：检查持仓时长（必须>1小时）
+                    if decision.action in ["close_long", "close_short"]:
+                        # 获取当前持仓列表
+                        account_status = await self.executor.get_account_status()
+                        current_positions = account_status.get("positions", [])
+
+                        # 查找对应持仓
+                        target_position = None
+                        for pos in current_positions:
+                            if pos["symbol"] == decision.symbol:
+                                # 检查方向是否匹配
+                                if decision.action == "close_long" and pos["side"] == "long":
+                                    target_position = pos
+                                    break
+                                elif decision.action == "close_short" and pos["side"] == "short":
+                                    target_position = pos
+                                    break
+
+                        # 如果找到持仓，检查时长
+                        if target_position:
+                            from app.core.decision_engine import DecisionEngine
+                            can_close, reason = DecisionEngine._can_close_position(target_position)
+
+                            if not can_close:
+                                logger.warning(
+                                    f"[{self.config.trader_id}] {decision.symbol} 平仓被拒绝: {reason}"
+                                )
+                                continue  # 跳过此决策
+
                     # 平仓操作不需要position_size_usd参数（会自动使用当前持仓数量）
                     is_close_action = decision.action in ["close_long", "close_short"]
 
@@ -647,47 +738,99 @@ class Trader:
                     # 执行交易
                     result: TradeResult = None
 
-                    if decision.action == "open_long":
-                        result = await self.executor.open_long(
-                            symbol=decision.symbol,
-                            quantity=quantity,
-                            leverage=decision.leverage,
-                            db=db,
-                            trader_id=self.config.trader_id,
-                            user_id=self.user_id
-                            # 注意：不再传递stop_loss和take_profit，由定时止损系统管理
-                        )
+                    # ==================== 防重复开仓检查 ====================
+                    if decision.action in ["open_long", "open_short"]:
+                        # 1. 获取当前持仓列表
+                        account_status = await self.executor.get_account_status()
+                        current_positions = account_status.get("positions", [])
 
-                    elif decision.action == "open_short":
-                        result = await self.executor.open_short(
-                            symbol=decision.symbol,
-                            quantity=quantity,
-                            leverage=decision.leverage,
-                            db=db,
-                            trader_id=self.config.trader_id,
-                            user_id=self.user_id
-                            # 注意：不再传递stop_loss和take_profit，由定时止损系统管理
-                        )
+                        # 2. 检查是否已有该币种的持仓
+                        has_duplicate = False
+                        duplicate_info = None
 
-                    elif decision.action == "close_long":
-                        # 平多仓：传入0表示自动查找持仓数量
-                        result = await self.executor.close_long(
-                            symbol=decision.symbol,
-                            quantity=0,  # 0 = 平仓全部
-                            db=db,
-                            trader_id=self.config.trader_id,
-                            user_id=self.user_id
-                        )
+                        for pos in current_positions:
+                            if pos["symbol"] == decision.symbol:
+                                has_duplicate = True
+                                duplicate_info = pos
+                                break
 
-                    elif decision.action == "close_short":
-                        # 平空仓：传入0表示自动查找持仓数量
-                        result = await self.executor.close_short(
-                            symbol=decision.symbol,
-                            quantity=0,  # 0 = 平仓全部
-                            db=db,
-                            trader_id=self.config.trader_id,
-                            user_id=self.user_id
-                        )
+                        # 3. 如果发现重复，跳过执行并记录
+                        if has_duplicate:
+                            current_side = duplicate_info["side"]
+                            holding_minutes = duplicate_info.get("holding_duration_minutes", 0)
+
+                            logger.warning(
+                                f"[{self.config.trader_id}] ⛔ 防重复开仓规则触发:\n"
+                                f"  └─ 交易对: {decision.symbol}\n"
+                                f"  └─ 尝试操作: {decision.action}\n"
+                                f"  └─ 当前持仓: {current_side} (入场价={duplicate_info['entry_price']:.2f})\n"
+                                f"  └─ 仓位大小: {duplicate_info.get('quantity', 0):.4f} @ {duplicate_info.get('leverage', 1)}x\n"
+                                f"  └─ 持仓时长: {holding_minutes}分钟\n"
+                                f"  └─ 系统动作: 强制跳过（仅允许平仓或观望）"
+                            )
+
+                            # 4. 创建跳过结果（不执行交易）
+                            result = TradeResult(
+                                success=False,
+                                symbol=decision.symbol,
+                                action=decision.action,
+                                order_id=None,
+                                price=None,
+                                quantity=0,
+                                leverage=0,
+                                error=f"重复开仓被拒绝: 当前已有{current_side}持仓，仅允许平仓操作",
+                                execution_time=datetime.now()
+                            )
+
+                            # 5. 跳过后续执行逻辑，直接进入结果处理
+                            # 注意：这里不使用 continue，而是让代码继续到下面的结果处理逻辑
+                    # ==================== 检查结束 ====================
+
+                    # 只有当 result 为 None 时才执行实际交易
+                    if result is None:
+                        if decision.action == "open_long":
+                            result = await self.executor.open_long(
+                                symbol=decision.symbol,
+                                quantity=quantity,
+                                leverage=decision.leverage,
+                                stop_loss=decision.stop_loss_price,  # AI提供的止损价格
+                                take_profit=decision.take_profit_price,  # AI提供的止盈价格
+                                db=db,
+                                trader_id=self.config.trader_id,
+                                user_id=self.user_id
+                            )
+
+                        elif decision.action == "open_short":
+                            result = await self.executor.open_short(
+                                symbol=decision.symbol,
+                                quantity=quantity,
+                                leverage=decision.leverage,
+                                stop_loss=decision.stop_loss_price,  # AI提供的止损价格
+                                take_profit=decision.take_profit_price,  # AI提供的止盈价格
+                                db=db,
+                                trader_id=self.config.trader_id,
+                                user_id=self.user_id
+                            )
+
+                        elif decision.action == "close_long":
+                            # 平多仓：传入0表示自动查找持仓数量
+                            result = await self.executor.close_long(
+                                symbol=decision.symbol,
+                                quantity=0,  # 0 = 平仓全部
+                                db=db,
+                                trader_id=self.config.trader_id,
+                                user_id=self.user_id
+                            )
+
+                        elif decision.action == "close_short":
+                            # 平空仓：传入0表示自动查找持仓数量
+                            result = await self.executor.close_short(
+                                symbol=decision.symbol,
+                                quantity=0,  # 0 = 平仓全部
+                                db=db,
+                                trader_id=self.config.trader_id,
+                                user_id=self.user_id
+                            )
 
                     # 记录执行结果
                     if result and result.success:
@@ -765,25 +908,39 @@ class Trader:
                                     perf_trade.side == side and
                                     perf_trade.exit_price is None):  # 未平仓
 
-                                    # 更新平仓信息
-                                    perf_trade.exit_price = result.price
-                                    perf_trade.exit_time = datetime.utcnow()
+                                    # 检查必要字段是否完整
+                                    if (perf_trade.entry_price is not None and
+                                        result.price is not None and
+                                        perf_trade.leverage is not None and
+                                        perf_trade.quantity is not None):
 
-                                    # 计算盈亏
-                                    if perf_trade.side == "long":
-                                        price_change_pct = ((result.price - perf_trade.entry_price) / perf_trade.entry_price) * 100
-                                    else:  # short
-                                        price_change_pct = ((perf_trade.entry_price - result.price) / perf_trade.entry_price) * 100
+                                        # 更新平仓信息
+                                        perf_trade.exit_price = result.price
+                                        perf_trade.exit_time = datetime.utcnow()
 
-                                    perf_trade.pnl_pct = price_change_pct * perf_trade.leverage
-                                    perf_trade.pnl = (perf_trade.pnl_pct / 100) * (perf_trade.quantity * perf_trade.entry_price)
+                                        # 计算盈亏
+                                        if perf_trade.side == "long":
+                                            price_change_pct = ((result.price - perf_trade.entry_price) / perf_trade.entry_price) * 100
+                                        else:  # short
+                                            price_change_pct = ((perf_trade.entry_price - result.price) / perf_trade.entry_price) * 100
 
-                                    logger.info(
-                                        f"PerformanceAnalyzer交易记录已更新: "
-                                        f"{decision.symbol} {side} "
-                                        f"entry=${perf_trade.entry_price:.2f} exit=${result.price:.2f} "
-                                        f"PnL=${perf_trade.pnl:.2f} ({perf_trade.pnl_pct:+.2f}%)"
-                                    )
+                                        perf_trade.pnl_pct = price_change_pct * perf_trade.leverage
+                                        perf_trade.pnl = (perf_trade.pnl_pct / 100) * (perf_trade.quantity * perf_trade.entry_price)
+
+                                        logger.info(
+                                            f"PerformanceAnalyzer交易记录已更新: "
+                                            f"{decision.symbol} {side} "
+                                            f"entry=${perf_trade.entry_price:.2f} exit=${result.price:.2f} "
+                                            f"PnL=${perf_trade.pnl:.2f} ({perf_trade.pnl_pct:+.2f}%)"
+                                        )
+                                    else:
+                                        logger.warning(
+                                            f"PerformanceAnalyzer 交易记录数据不完整，跳过更新: "
+                                            f"{decision.symbol} {side} "
+                                            f"entry_price={perf_trade.entry_price}, "
+                                            f"leverage={perf_trade.leverage}, "
+                                            f"quantity={perf_trade.quantity}"
+                                        )
                                     break
                         # ==================== 新增结束 ====================
                     else:
@@ -804,6 +961,51 @@ class Trader:
 
         # 不再需要finally块关闭连接，由调用者的上下文管理器负责
         return executed_count
+
+    async def _sync_history_after_decision(self):
+        """在AI决策执行后触发历史持仓同步（仅Hyperliquid）。
+
+        这个方法会在每次AI决策执行完成后自动调用，
+        确保历史交易记录保持最新状态。
+        """
+        # 只对Hyperliquid交易所执行同步
+        if self.config.exchange_name.lower() != "hyperliquid":
+            return
+
+        # 检查是否有私钥配置
+        if not self.config.exchange_config:
+            logger.warning(f"Trader {self.config.trader_id} 缺少exchange_config，跳过历史同步")
+            return
+
+        private_key = self.config.exchange_config.get("private_key")
+        if not private_key:
+            logger.warning(f"Trader {self.config.trader_id} 缺少private_key，跳过历史同步")
+            return
+
+        testnet = self.config.exchange_config.get("testnet", False)
+
+        try:
+            from app.tasks.trade_sync_task import sync_hyperliquid_trades_task
+
+            logger.info(f"开始历史持仓同步: trader_id={self.config.trader_id}")
+
+            # 执行同步（使用配置的时间范围）
+            result = await sync_hyperliquid_trades_task(
+                user_id=self.user_id,
+                trader_id=self.config.trader_id,
+                private_key=private_key,
+                testnet=testnet
+            )
+
+            logger.info(
+                f"历史持仓同步完成: trader_id={self.config.trader_id}, "
+                f"新增={result['new']}, 更新={result['updated']}, "
+                f"跳过={result['skipped']}, 总计={result['total']}"
+            )
+
+        except Exception as e:
+            # 同步失败不应该影响主交易流程，只记录错误
+            logger.error(f"历史持仓同步失败: trader_id={self.config.trader_id}, {e}")
 
     async def start(self):
         """启动交易器。"""

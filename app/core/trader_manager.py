@@ -127,8 +127,9 @@ class TraderManager:
             scheduler.start()
             logger.info("✅ 任务调度器已启动")
 
-        # 启动止损监控任务
-        if enable_stop_loss_monitor:
+        # 启动止损监控任务（根据配置决定是否启用）
+        # 只有当 ENABLE_DYNAMIC_STOP_LOSS=true 且 enable_stop_loss_monitor=true 时才启动
+        if enable_stop_loss_monitor and settings.ENABLE_DYNAMIC_STOP_LOSS:
             sl_job_id = f"stoploss_monitor_{trader_id}"
             scheduler.add_stop_loss_monitor_task(
                 trader_id=trader_id,
@@ -143,6 +144,9 @@ class TraderManager:
                 logger.info(f"✅ 止损监控任务已注册: next_run_time={sl_job.next_run_time}")
             else:
                 logger.error(f"❌ 止损监控任务注册失败: {sl_job_id}")
+        else:
+            if not settings.ENABLE_DYNAMIC_STOP_LOSS:
+                logger.info(f"⏸️ 动态止损已禁用（ENABLE_DYNAMIC_STOP_LOSS=false），AI将提供止损/止盈价格")
 
         # 启动性能快照任务
         ps_job_id = f"performance_snapshot_{trader_id}"
@@ -183,6 +187,38 @@ class TraderManager:
             else:
                 logger.error(f"❌ 持仓监控任务注册失败: {pos_job_id}")
 
+        # 启动 Hyperliquid 交易同步任务（如果使用 Hyperliquid 交易所）
+        # 注意：自动同步任务已禁用，改为手动触发
+        # 原因：交易记录已在执行引擎中实时记录，无需定时同步
+        # 如需同步历史数据，请使用 /api/trades/sync/full-history API 端点
+        if trader.config.exchange_name.lower() == "hyperliquid":
+            try:
+                # 直接使用 trader.config.exchange_config 中的私钥
+                private_key = trader.config.exchange_config.get("private_key") if trader.config.exchange_config else None
+                if not private_key:
+                    logger.warning(f"⚠️ Trader {trader_id} 的 Hyperliquid 配置缺少私钥")
+                else:
+                    # 自动同步任务已禁用
+                    # sync_job_id = scheduler.add_hyperliquid_trade_sync_task(
+                    #     user_id=trader.user_id,
+                    #     trader_id=trader_id,
+                    #     private_key=private_key,
+                    #     interval_minutes=10,
+                    #     testnet=trader.config.exchange_config.get("testnet", False) if trader.config.exchange_config else False
+                    # )
+                    # logger.info(f"✅ 启动 Hyperliquid 交易同步: {trader_id} (job_id={sync_job_id})")
+                    logger.info(f"ℹ️ Trader {trader_id} 交易同步改为手动触发模式")
+                    logger.info(f"ℹ️ 使用 POST /api/trades/sync/full-history 手动同步历史数据")
+
+                    # 验证任务已注册
+                    # sync_job = scheduler.scheduler.get_job(sync_job_id)
+                    if sync_job:
+                        logger.info(f"✅ 交易同步任务已注册: next_run_time={sync_job.next_run_time}")
+                    else:
+                        logger.error(f"❌ 交易同步任务注册失败: {sync_job_id}")
+            except Exception as e:
+                logger.error(f"❌ 启动 Hyperliquid 交易同步任务失败: {trader_id}, {e}")
+
         logger.info(f"✅ 启动交易器: {trader_id}")
 
         return True
@@ -220,6 +256,11 @@ class TraderManager:
         ps_job_id = f"performance_snapshot_{trader_id}"
         scheduler.remove_job(ps_job_id)
         logger.info(f"✅ 移除性能快照任务: {trader_id}")
+
+        # 移除 Hyperliquid 交易同步任务（如果存在）
+        sync_job_id = f"hl_trade_sync_{trader_id}"
+        if scheduler.remove_job(sync_job_id):
+            logger.info(f"✅ 移除 Hyperliquid 交易同步任务: {trader_id}")
 
         logger.info(f"停止所有监控任务: {trader_id}")
         logger.info(f"停止交易器: {trader_id}")

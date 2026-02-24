@@ -129,3 +129,4 @@ data/
 # Alembic
 # ================================
 alembic/versions/*.pyc
+# Skills directory managed separately

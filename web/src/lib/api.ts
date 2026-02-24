@@ -17,6 +17,7 @@ import type {
   LoginResponse,
   AuthTokens,
   User,
+  HistoricalPosition,
 } from '../types';
 
 // ============================================================================
@@ -277,6 +278,19 @@ export const tradingAPI = {
       `/trading/performance/${trader_id}`
     );
     return response.data!;
+  },
+
+  /**
+   * 获取历史仓位记录（已平仓）
+   */
+  async getHistoricalPositions(
+    trader_id: string,
+    time_range: string = '30d'
+  ): Promise<HistoricalPosition[]> {
+    const response = await fetchAPI<APIResponse<{ positions: HistoricalPosition[] }>>(
+      `/trades/history/${trader_id}?time_range=${time_range}&limit=50`
+    );
+    return response.data?.positions || [];
   },
 };
 

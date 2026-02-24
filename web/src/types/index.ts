@@ -69,6 +69,21 @@ export interface Position {
   un_realized_profit?: number;
 }
 
+export interface HistoricalPosition {
+  id: string;
+  symbol: string;
+  side: string;
+  quantity: number;
+  leverage: number;
+  entry_price: number;
+  entry_time: string;
+  exit_price: number;
+  exit_time: string;
+  pnl: number;
+  pnl_pct: number | null;
+  commission: number;
+}
+
 // ============================================================================
 // 决策相关类型
 // ============================================================================

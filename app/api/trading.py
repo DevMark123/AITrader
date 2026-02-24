@@ -1281,24 +1281,42 @@ async def start_trader_by_id(
             db=db  # 传入当前数据库会话用于初始化
         )
 
-        # 4.5. 启动止损监控任务（使用连接池复用现有连接）
-        from app.exchanges.connection_pool import get_connection_pool
-        pool = get_connection_pool()
-        exchange = await pool.get_or_create(
-            trader_id,
-            trader.exchange.type,
-            exchange_config
-        )
-
+        # 4.5. 初始化任务调度器
         scheduler = get_task_scheduler()
-        scheduler.add_stop_loss_monitor_task(
-            trader_id=trader_id,
-            exchange=exchange,
-            interval_seconds=180  # 3分钟（调试用）
-        )
-        logger.info(f"启动止损监控: {trader_id}")
 
-        # 4.6. 启动性能快照任务
+        # 4.6. 注册追踪止损管理器（如果启用）
+        if settings.ENABLE_TRAILING_STOP_LOSS and trader.exchange.type.lower() == "hyperliquid":
+            try:
+                from app.services.trailing_stop_loss_manager import get_trailing_stop_manager
+
+                trailing_stop_manager = get_trailing_stop_manager()
+
+                # 从数据库获取交易所配置并注册
+                exchange_data = await trailing_stop_manager.get_trader_exchange_from_db(
+                    trader_id=trader_id,
+                    user_id=current_user.id
+                )
+
+                if exchange_data:
+                    exchange, exchange_id, user_id = exchange_data
+                    await trailing_stop_manager.register_trader_exchange(
+                        trader_id=trader_id,
+                        exchange=exchange,
+                        exchange_id=exchange_id,
+                        user_id=user_id
+                    )
+                    logger.info(f"✅ 已注册交易器 {trader_id} 到追踪止损管理器")
+                else:
+                    logger.warning(f"⚠️ 交易器 {trader_id} 未配置 Hyperliquid 交易所，跳过追踪止损注册")
+
+            except Exception as e:
+                logger.error(f"❌ 注册追踪止损失败: {e}", exc_info=True)
+        elif settings.ENABLE_TRAILING_STOP_LOSS:
+            logger.info(f"ℹ️ 交易器 {trader_id} 非 Hyperliquid 交易所，不支持追踪止损")
+        else:
+            logger.info(f"⏸️ 追踪止损功能未启用（ENABLE_TRAILING_STOP_LOSS=false）")
+
+        # 4.7. 启动性能快照任务
         # 注意: 使用 worker_manager._traders 而不是 TraderManager.traders
         logger.info(f"🔍 检查worker_manager: trader_id={trader_id}, in traders={trader_id in worker_manager._traders}")
 
@@ -1316,6 +1334,30 @@ async def start_trader_by_id(
                 logger.warning(f"⚠️ executor为None，无法启动性能快照任务")
         else:
             logger.warning(f"⚠️ trader_id不在worker_manager._traders中，无法启动性能快照任务")
+
+        # 4.7. 启动 Hyperliquid 交易同步任务（如果使用 Hyperliquid 交易所）
+        # 注意：自动同步任务已禁用，改为手动触发
+        # 原因：交易记录已在执行引擎中实时记录，无需定时同步
+        # 如需同步历史数据，请使用 /api/trades/sync/full-history API 端点
+        if trader.exchange.type.lower() == "hyperliquid":
+            try:
+                # 直接使用 trader 关联的交易所配置
+                private_key = trader.exchange.secret_key
+                if not private_key:
+                    logger.warning(f"⚠️ Trader {trader_id} 的 Hyperliquid 配置缺少私钥，跳过交易同步任务")
+                else:
+                    # 自动同步任务已禁用，改为手动触发
+                    # sync_job_id = scheduler.add_hyperliquid_trade_sync_task(
+                    #     user_id=current_user.id,
+                    #     trader_id=trader_id,
+                    #     private_key=private_key,
+                    #     interval_minutes=10,  # 每10分钟同步一次
+                    #     testnet=trader.exchange.testnet or False
+                    # )
+                    logger.info(f"ℹ️ Trader {trader_id} 交易同步改为手动触发模式")
+                    logger.info(f"ℹ️ 使用 POST /api/trades/sync/full-history 手动同步历史数据")
+            except Exception as e:
+                logger.error(f"❌ Hyperliquid 交易同步任务配置失败: {trader_id}, {e}")
 
         # 5. 更新数据库状态
         await crud.update_trader_running_status(db, trader_id, True)
@@ -1376,11 +1418,23 @@ async def stop_trader_by_id(
             await worker_manager.stop_trader(trader_id)
             logger.info(f"后台交易循环已停止: {trader_id}")
 
-        # 3.5. 移除止损监控任务
+        # 3.5. 移除 Hyperliquid 交易同步任务（如果存在）
         scheduler = get_task_scheduler()
-        sl_monitor_job_id = f"stoploss_monitor_{trader_id}"
-        scheduler.remove_job(sl_monitor_job_id)
-        logger.info(f"停止止损监控: {trader_id}")
+        sync_job_id = f"hl_trade_sync_{trader_id}"
+        if scheduler.remove_job(sync_job_id):
+            logger.info(f"✅ 移除 Hyperliquid 交易同步任务: {trader_id}")
+
+        # 3.6. 注销追踪止损管理器（如果启用）
+        if settings.ENABLE_TRAILING_STOP_LOSS:
+            try:
+                from app.services.trailing_stop_loss_manager import get_trailing_stop_manager
+
+                trailing_stop_manager = get_trailing_stop_manager()
+                await trailing_stop_manager.unregister_trader_exchange(trader_id)
+                logger.info(f"✅ 已从追踪止损管理器注销交易器 {trader_id}")
+
+            except Exception as e:
+                logger.error(f"❌ 注销追踪止损失败: {e}", exc_info=True)
 
         # 4. 更新数据库状态
         await crud.update_trader_running_status(db, trader_id, False)
@@ -1572,6 +1626,98 @@ async def invalidate_all_cache(current_user: UserDep = None):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"清除所有缓存失败: {str(e)}"
+        )
+
+
+# ============================================================================
+# 追踪止损管理API
+# ============================================================================
+
+@router.post("/admin/trailing-stop/update", response_model=APIResponse)
+async def manual_trigger_trailing_stop(
+    current_user: UserDep = None
+):
+    """手动触发追踪止损更新（需要管理员权限）。
+
+    用途:
+    - 测试追踪止损功能
+    - 强制立即更新所有持仓的追踪止损
+    """
+    try:
+        # 检查是否为管理员
+        if current_user and hasattr(current_user, 'is_admin') and current_user.is_admin:
+            pass  # 管理员可以执行
+        elif settings.ADMIN_MODE:
+            pass  # 管理员模式下可以执行
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="需要管理员权限"
+            )
+
+        from app.services.trailing_stop_loss_manager import get_trailing_stop_manager
+
+        manager = get_trailing_stop_manager()
+        result = await manager.manual_trigger()
+
+        logger.info(f"手动触发追踪止损更新: {result}")
+
+        return APIResponse(
+            success=True,
+            message="手动触发完成",
+            data=result
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"手动触发追踪止损失败: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"手动触发追踪止损失败: {str(e)}"
+        )
+
+
+@router.get("/admin/trailing-stop/status", response_model=APIResponse)
+async def get_trailing_stop_status(
+    current_user: UserDep = None
+):
+    """查询追踪止损运行状态（需要管理员权限）。
+
+    返回:
+    - is_running: 是否正在运行
+    - last_update_time: 最后更新时间
+    - stats: 执行统计
+    - config: 配置参数
+    """
+    try:
+        # 检查是否为管理员
+        if current_user and hasattr(current_user, 'is_admin') and current_user.is_admin:
+            pass  # 管理员可以执行
+        elif settings.ADMIN_MODE:
+            pass  # 管理员模式下可以执行
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="需要管理员权限"
+            )
+
+        from app.services.trailing_stop_loss_manager import get_trailing_stop_manager
+
+        manager = get_trailing_stop_manager()
+        status = manager.get_status()
+
+        return APIResponse(
+            success=True,
+            message="获取状态成功",
+            data=status
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"获取追踪止损状态失败: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"获取追踪止损状态失败: {str(e)}"
         )
 
 
