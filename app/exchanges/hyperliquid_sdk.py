@@ -418,6 +418,24 @@ class HyperliquidSDK(BaseExchange):
         """关闭连接并清理资源。"""
         await self.disconnect()
 
+    async def __aenter__(self):
+        """异步上下文管理器入口。
+
+        用法:
+            async with HyperliquidSDK(config) as sdk:
+                await sdk.connect()
+                # ... 使用 sdk ...
+        """
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """异步上下文管理器退出，确保连接被关闭。
+
+        即使发生异常也会调用 disconnect()。
+        """
+        await self.disconnect()
+        return False
+
     def _get_asset_index(self, symbol: str) -> int:
         """获取交易对的asset索引。
 

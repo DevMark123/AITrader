@@ -42,21 +42,23 @@ async def fetch_fills_from_hyperliquid(
             "testnet": testnet
         }
         sdk = HyperliquidSDK(config)
-        await sdk.connect()
 
-        # 计算时间范围（毫秒时间戳）
-        end_time = int(datetime.now().timestamp() * 1000)
-        start_time = int((datetime.now() - timedelta(hours=hours)).timestamp() * 1000)
+        # 使用上下文管理器确保连接关闭
+        async with sdk:
+            await sdk.connect()
 
-        # 使用 user_fills_by_time 获取指定时间范围的数据
-        fills = sdk.info.user_fills_by_time(
-            address=address,
-            start_time=start_time,
-            end_time=end_time
-        )
-        logger.info(f"从 Hyperliquid 获取到 {len(fills)} 条成交记录（最近{hours}小时）")
+            # 计算时间范围（毫秒时间戳）
+            end_time = int(datetime.now().timestamp() * 1000)
+            start_time = int((datetime.now() - timedelta(hours=hours)).timestamp() * 1000)
 
-        await sdk.disconnect()
+            # 使用 user_fills_by_time 获取指定时间范围的数据
+            fills = sdk.info.user_fills_by_time(
+                address=address,
+                start_time=start_time,
+                end_time=end_time
+            )
+            logger.info(f"从 Hyperliquid 获取到 {len(fills)} 条成交记录（最近{hours}小时）")
+
         return fills
 
     except Exception as e:
@@ -92,11 +94,7 @@ async def sync_hyperliquid_trades_task(
     try:
         # 1. 获取原始成交数据
         # TODO: 从 exchange 表获取钱包地址
-        # 暂时使用 SDK 自动推导地址
-        from hyperliquid.info import Info
-
-        info = Info(None, skip_ws=True)
-        # 使用私钥推导地址
+        # 直接从私钥推导地址，无需创建 Info 实例
         from eth_account import Account
         account = Account.from_key(private_key)
         address = account.address
@@ -115,12 +113,12 @@ async def sync_hyperliquid_trades_task(
                 "private_key": private_key,
                 "testnet": testnet
             })
-            await sdk.connect()
 
-            current_positions = await sdk.get_open_positions_symbols()
-            logger.info(f"当前持仓: {list(current_positions.keys())}")
-
-            await sdk.disconnect()
+            # 使用上下文管理器确保连接关闭
+            async with sdk:
+                await sdk.connect()
+                current_positions = await sdk.get_open_positions_symbols()
+                logger.info(f"当前持仓: {list(current_positions.keys())}")
 
         except Exception as e:
             logger.error(f"获取当前持仓失败: {e}")
