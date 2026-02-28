@@ -130,3 +130,33 @@ data/
 # ================================
 alembic/versions/*.pyc
 # Skills directory managed separately
+
+# ================================
+# User excluded files (not for upload to GitHub)
+# ================================
+.claude/
+tests/
+CLAUDE.md
+debug_balance.py
+AGENTS.md
+Skills/
+
+# ================================
+# Additional sensitive patterns
+# ================================
+*.backup
+*.backup_*
+data/*.db
+*.db-journal
+.env.*.local
+.env.production
+.env.staging
+*.cert
+*.crt
+*.pub
+*.priv
+service-account.json
+firebase-config.json
+
+# Backup directories
+data-backup/

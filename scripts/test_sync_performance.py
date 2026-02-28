@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import os
 import time
 from datetime import datetime, timedelta
 
@@ -17,7 +18,7 @@ async def test_api_performance():
     print("=" * 60)
 
     info = Info(None, skip_ws=True)
-    address = '0xAC60B82C35B12C62e69976678fAA431EB7420D58'
+    address = os.getenv('TEST_WALLET_ADDRESS', '')
 
     # 测试 1: 全量获取（旧方法）
     print("\n[1] 测试全量获取（旧方法 user_fills）")
